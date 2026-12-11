@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keys = new Properties()
+def keyFile = rootProject.file('../../data/android/keystore.properties')
+if (keyFile.exists()) keyFile.withInputStream { keys.load(it) }
+
+android {
+    namespace 'com.novafox.twinphone'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.novafox.twinphone'
+        minSdk 30
+        targetSdk 36
+        versionCode 3
+        versionName '1.0.2'
+    }
+
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                storeFile new File(keyFile.parentFile, keys['storeFile'])
+                storePassword keys['storePassword']
+                keyAlias keys['keyAlias']
+                keyPassword keys['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Twinphone</string>
+    <color name="charcoal">#16191D</color>
+    <color name="icon_bg">#20252B</color>
+</resources>
