@@ -218,7 +218,7 @@ namespace Twinphone
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(Sdk.ToolsReady).Append(app.SetupBusy).Append(app.SetupError).Append(app.FirewallReady).Append(app.Br.PairCode).Append(L.Lang);
+            sb.Append(Sdk.ToolsReady).Append(app.Dm.Checked).Append(app.SetupBusy).Append(app.SetupError).Append(app.FirewallReady).Append(app.Br.PairCode).Append(L.Lang);
             foreach (VirtualPhone v in app.Dm.Snapshot())
                 sb.Append('|').Append(v.Id).Append(v.Name).Append(v.State).Append(v.InUse).Append(v.Task == null).Append(v.Error);
             foreach (Session s in app.Br.Sessions()) sb.Append('#').Append(s.Sid);
@@ -247,7 +247,7 @@ namespace Twinphone
             content.Controls.Add(status);
 
             Card pair = new Card(sc);
-            pair.Bounds = new Rectangle(pad, status.Bottom + D(14), cw, D(96));
+            pair.Bounds = new Rectangle(pad, status.Bottom + D(14), cw, D(app.FirewallReady ? 96 : 108));
             Label pl = Ui.Text(L.T("pairCode"), Fonts.Body(13f * sc), p.Muted, p.Surface);
             pl.Location = new Point(D(20), D(14));
             pair.Controls.Add(pl);
@@ -287,14 +287,15 @@ namespace Twinphone
             List<VirtualPhone> phones = app.Dm.Snapshot();
             if (phones.Count == 0)
             {
-                Label e = Ui.Centered(L.T("empty"), Fonts.Body(14f * sc), p.Muted, p.Surface, list.Width, 0);
+                Label e = Ui.Centered(L.T("empty"), Fonts.Body(14f * sc), p.Muted, p.Surface, list.Width - D(8), 0);
+                e.Left = D(4);
                 e.Top = (list.Height - e.Height) / 2;
                 list.Controls.Add(e);
                 return;
             }
             Pane host = new Pane();
             host.BackColor = p.Surface;
-            host.Bounds = new Rectangle(D(2), D(2), list.Width - D(4), list.Height - D(4));
+            host.Bounds = new Rectangle(D(5), D(5), list.Width - D(10), list.Height - D(10));
             host.AutoScroll = true;
             list.Controls.Add(host);
             int rowH = D(68), y = 0;
@@ -339,7 +340,7 @@ namespace Twinphone
                     if (v.State == DevState.Off) app.Dm.StartAsync(v);
                     else if (v.State == DevState.On || v.State == DevState.Starting) app.Dm.StopAsync(v);
                 }, 34);
-                act.Enabled = v.State == DevState.Off || v.State == DevState.On;
+                act.Enabled = app.Dm.Checked && (v.State == DevState.Off || v.State == DevState.On);
                 act.Location = new Point(right - act.Width, (h - act.Height) / 2);
                 row.Controls.Add(act);
                 right = act.Left - D(10);
@@ -362,13 +363,14 @@ namespace Twinphone
             rowDetails[v.Id] = detail;
         }
 
-        private static string DetailText(VirtualPhone v)
+        private string DetailText(VirtualPhone v)
         {
             if (v.Task != null) return v.Detail() + ", " + v.Task;
             if (v.InUse) return v.Detail() + ", " + L.T("stateInUse");
             if (v.External) return v.Detail();
             string st = v.State == DevState.On ? L.T("stateOn") : v.State == DevState.Starting ? L.T("stateStarting") : v.State == DevState.Stopping ? L.T("stateStopping") : L.T("stateOff");
             if (v.State == DevState.Off && v.Error != null) return v.Error;
+            if (v.State == DevState.Off && !app.Dm.Checked) st = L.T("stateChecking");
             return v.Detail() + ", " + st;
         }
 

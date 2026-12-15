@@ -167,7 +167,7 @@ namespace Twinphone
                 {
                     if (x.State == DevState.Off) Dm.StartAsync(x); else Dm.StopAsync(x);
                 });
-                it.Enabled = (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting) && v.Task == null;
+                it.Enabled = Dm.Checked && (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting) && v.Task == null;
                 menu.Items.Add(it);
                 count++;
             }

@@ -34,6 +34,8 @@ final class Prefs {
             if (!s.has("fps")) s.put("fps", 60);
             if (!s.has("clipboard")) s.put("clipboard", true);
             if (!s.has("autoOpen")) s.put("autoOpen", false);
+            if (!s.has("autoKeys")) s.put("autoKeys", true);
+            if (!s.has("bubble")) s.put("bubble", false);
             if (!s.has("hint")) s.put("hint", true);
         } catch (Exception ignored) {
         }

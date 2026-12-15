@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -44,6 +45,7 @@ public class MainActivity extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarContrastEnforced(false);
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.charcoal));
         web.getSettings().setJavaScriptEnabled(true);
@@ -97,6 +99,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        barColors();
         if (ready) web.evaluateJavascript("window.resume&&resume()", null);
     }
 
@@ -118,7 +121,16 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        barColors();
         if (ready) web.evaluateJavascript("window.themeChanged&&themeChanged(" + systemDark() + ")", null);
+    }
+
+    private void barColors() {
+        String theme = prefs.settings().optString("theme", "system");
+        boolean light = theme.equals("light") || (!theme.equals("dark") && !systemDark());
+        int both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c != null) c.setSystemBarsAppearance(light ? both : 0, both);
     }
 
     private boolean systemDark() {
@@ -271,6 +283,7 @@ public class MainActivity extends Activity {
         public void saveSettings(String json) {
             try {
                 prefs.saveSettings(new JSONObject(json));
+                ui.post(MainActivity.this::barColors);
             } catch (Exception ignored) {
             }
         }

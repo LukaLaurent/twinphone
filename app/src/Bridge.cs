@@ -389,7 +389,7 @@ namespace Twinphone
         private readonly JObj opts;
         public readonly string Sid;
         private readonly bool audio;
-        private Process server;
+        private Process server, typing;
         private int fwd;
         private string link;
         private TcpClient lv, la, lc;
@@ -514,6 +514,34 @@ namespace Twinphone
             if (audio) Relay(la, pa, "audio", 96 << 10, false);
             Pump(lc, pc, "control-down");
             Pump(pc, lc, "control-up");
+            if (Device.External || Program.PhoneKeyboard) WatchTyping();
+        }
+
+        private void WatchTyping()
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(Sdk.Adb, "-P " + Adb.ServerPort + " -s " + link +
+                " shell \"while echo $(dumpsys input_method 2>/dev/null | grep -m1 -o 'mInputShown=[a-z]*'); do sleep 0.4; done\"");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            bool shown = false;
+            Process p = Process.Start(psi);
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null || closed) return;
+                bool now = e.Data.Contains("=true");
+                if (now == shown) return;
+                shown = now;
+                try { Bridge.SendTo(main, new JObj().Put("t", "ime").Put("on", now)); } catch { }
+            };
+            p.BeginOutputReadLine();
+            typing = p;
+            if (closed) StopTyping();
+        }
+
+        private void StopTyping()
+        {
+            try { if (typing != null && !typing.HasExited) typing.Kill(); } catch { }
         }
 
         public bool Attach(string kind, TcpClient c)
@@ -706,6 +734,7 @@ namespace Twinphone
                 try { if (t != null) t.Close(); } catch { }
             }
             try { if (server != null && !server.HasExited) server.Kill(); } catch { }
+            StopTyping();
             string serial = link ?? Device.Serial;
             int port = fwd;
             if (serial != null && port > 0) ThreadPool.QueueUserWorkItem(delegate { Adb.Run("-s " + serial + " forward --remove tcp:" + port, 8000); });

@@ -1,6 +1,6 @@
 const preview = !window.Native;
 const N = window.Native || {
-  load: () => JSON.stringify({ settings: JSON.parse(localStorage.getItem('tp-settings') || '{}'), pcs: JSON.parse(localStorage.getItem('tp-pcs') || '[]'), lastPc: '', lastDevice: '', version: '1.0.2', dark: matchMedia('(prefers-color-scheme: dark)').matches }),
+  load: () => JSON.stringify({ settings: JSON.parse(localStorage.getItem('tp-settings') || '{}'), pcs: JSON.parse(localStorage.getItem('tp-pcs') || '[]'), lastPc: '', lastDevice: '', version: '1.1.0', dark: matchMedia('(prefers-color-scheme: dark)').matches }),
   saveSettings: s => localStorage.setItem('tp-settings', s),
   scan() { setTimeout(() => onEvent({ t: 'found', list: [{ id: 'demo', name: 'DESKTOP', host: '192.168.1.20', port: 27190 }] }), 900); },
   pair(host, port, code) { setTimeout(() => code === '123456' ? onEvent({ t: 'paired', pc: { id: 'demo', name: 'DESKTOP', host, port } }) : onEvent({ t: 'pairError', reason: 'code' }), 700); },
@@ -35,7 +35,7 @@ const TEXT = {
     language: 'Language', theme: 'Theme', light: 'Light', system: 'System', dark: 'Dark',
     quality: 'Picture', saver: 'Saver', balanced: 'Balanced', best: 'Best', fps: 'Smoothness', size: 'Display size', small: 'Small', normal: 'Normal', large: 'Large',
     audio: 'Sound', rotate: 'Auto rotate', rotateSub: 'Follows how you hold this phone', volume: 'Volume buttons', volumeSub: 'Control the virtual phone volume', clipboard: 'Shared clipboard', clipboardSub: 'Copy on one phone, paste on the other',
-    pin: 'Lock me in', pinSub: 'Keeps your gestures inside the virtual phone', autoOpen: 'Open the last phone at launch', hint: 'Show the menu tip',
+    autoKeys: 'Automatic keyboard', autoKeysSub: 'Opens on its own in text fields on MuMu and similar', bubble: 'Floating button', bubbleSub: 'Keyboard, back, home and more over the virtual phone', pin: 'Lock me in', pinSub: 'Keeps your gestures inside the virtual phone', autoOpen: 'Open the last phone at launch', hint: 'Show the menu tip',
     version: 'Version {v}', aboutText: 'Your virtual Android phone, running on your PC, in your pocket.', logs: 'Copy logs', created: 'NovaFox'
   },
   fr: {
@@ -50,12 +50,12 @@ const TEXT = {
     language: 'Langue', theme: 'Thème', light: 'Clair', system: 'Système', dark: 'Sombre',
     quality: 'Image', saver: 'Économie', balanced: 'Équilibrée', best: 'Meilleure', fps: 'Fluidité', size: "Taille d'affichage", small: 'Petite', normal: 'Normale', large: 'Grande',
     audio: 'Son', rotate: 'Rotation auto', rotateSub: 'Suit la façon dont vous tenez ce téléphone', volume: 'Boutons de volume', volumeSub: 'Règlent le volume du téléphone virtuel', clipboard: 'Presse-papiers partagé', clipboardSub: "Copiez sur un téléphone, collez sur l'autre",
-    pin: 'Me garder dedans', pinSub: 'Garde vos gestes dans le téléphone virtuel', autoOpen: 'Ouvrir le dernier téléphone au lancement', hint: "Afficher l'astuce du menu",
+    autoKeys: 'Clavier automatique', autoKeysSub: "S'ouvre seul dans les champs de texte sur MuMu et similaires", bubble: 'Bouton flottant', bubbleSub: 'Clavier, retour, accueil et plus sur le téléphone virtuel', pin: 'Me garder dedans', pinSub: 'Garde vos gestes dans le téléphone virtuel', autoOpen: 'Ouvrir le dernier téléphone au lancement', hint: "Afficher l'astuce du menu",
     version: 'Version {v}', aboutText: 'Votre téléphone Android virtuel, sur votre PC, dans votre poche.', logs: 'Copier les journaux', created: 'NovaFox'
   }
 };
 
-const DEFAULTS = { lang: 'en', theme: 'system', quality: 'balanced', fps: 60, size: 100, audio: true, rotate: true, volume: true, clipboard: true, pin: false, autoOpen: false, hint: true };
+const DEFAULTS = { lang: 'en', theme: 'system', quality: 'balanced', fps: 60, size: 100, audio: true, rotate: true, volume: true, clipboard: true, pin: false, autoOpen: false, autoKeys: true, bubble: false, hint: true };
 const S = { pcs: [], settings: { ...DEFAULTS }, lastPc: '', lastDevice: '', version: '', dark: false };
 let view = 'home';
 let pcId = '';
@@ -201,14 +201,16 @@ function renderAdd(main) {
   main.append(el('div', { className: 'section' }, t('manual')));
   const input = el('input', { type: 'text', inputMode: 'url', placeholder: t('addressHint'), autocomplete: 'off', spellcheck: false });
   main.append(el('label', { className: 'field' }, el('span', {}, t('address')), input));
-  main.append(button(t('next'), () => {
+  const next = button(t('next'), () => {
     const v = input.value.trim();
     if (!v) { input.focus(); return; }
     const [host, port] = v.split(':');
     target = { host, port: parseInt(port, 10) || 27190, name: host };
     pairError = '';
     go('code');
-  }, 'main'));
+  }, 'main');
+  input.onkeydown = e => { if (e.key === 'Enter') next.click(); };
+  main.append(next);
 }
 
 function renderCode(main) {
@@ -322,6 +324,8 @@ function renderSettings(main) {
     setRow(t('rotate'), toggle('rotate'), t('rotateSub'), true),
     setRow(t('volume'), toggle('volume'), t('volumeSub'), true),
     setRow(t('clipboard'), toggle('clipboard'), t('clipboardSub'), true),
+    setRow(t('bubble'), toggle('bubble'), t('bubbleSub'), true),
+    setRow(t('autoKeys'), toggle('autoKeys'), t('autoKeysSub'), true),
     setRow(t('pin'), toggle('pin'), t('pinSub'), true),
     setRow(t('autoOpen'), toggle('autoOpen'), null, true),
     setRow(t('hint'), toggle('hint'), null, true)));

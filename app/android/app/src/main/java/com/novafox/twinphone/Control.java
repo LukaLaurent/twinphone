@@ -148,6 +148,16 @@ final class Control {
         });
     }
 
+    void type(String s) {
+        boolean plain = true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 32 || c > 126) plain = false;
+        }
+        if (plain) text(s);
+        else setClipboard(s, true);
+    }
+
     void simple(int type) {
         post(d -> d.writeByte(type));
     }

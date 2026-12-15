@@ -30,6 +30,25 @@ namespace Twinphone
                     for (int t = 0; t < tabs.Length; t++) Shot(app, t, Path.Combine(dir, theme + "-" + lang + "-" + tabs[t] + ".png"));
                 }
             }
+            foreach (string theme in themes)
+                foreach (string lang in langs)
+                    foreach (bool running in new[] { false, true })
+                    {
+                        Settings c = new Settings();
+                        c.Theme = theme;
+                        c.Language = lang;
+                        using (WelcomeForm f = new WelcomeForm(running, c))
+                        {
+                            f.Location = new Point(-30000, -30000);
+                            f.Show();
+                            Application.DoEvents();
+                            using (Bitmap b = new Bitmap(f.Width, f.Height))
+                            {
+                                f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome" + (running ? "-running" : "") + ".png"), ImageFormat.Png);
+                            }
+                        }
+                    }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
             Mark[] marks = { Mark.Off, Mark.Ready, Mark.Live };
             using (Bitmap sheet = new Bitmap(360, 3 * 140))

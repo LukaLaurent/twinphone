@@ -15,9 +15,11 @@ html, body { background: transparent; }
 .wait p { color: var(--muted); }
 body.solid { background: #16191D; }
 body.dim { background: rgba(0, 0, 0, .55); }
-.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-@media (orientation: landscape) { .grid { grid-template-columns: repeat(4, 1fr); } .panel { width: min(640px, 100%); } }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.tile:last-child { grid-column: 1 / -1; }
+@media (orientation: landscape) { .grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } .tile:last-child { grid-column: auto; } .panel { width: min(640px, 100%); } }
 @media (max-width: 380px) { #stage { padding: 12px; } .panel { padding: 18px; gap: 12px; } .grid .tile { min-height: 72px; } }
+@media (max-width: 380px) and (orientation: portrait) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .tile:last-child { grid-column: auto; } }
 .tile { min-height: 84px; border-radius: 18px; background: var(--raised); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px 6px; font-size: 14px; font-weight: 500; text-align: center; line-height: 1.25; }
 .tile:active { opacity: .75; }
 .tile.on { background: var(--orange); color: var(--on-orange); }
@@ -33,6 +35,7 @@ body.dim { background: rgba(0, 0, 0, .55); }
 <div id="stage"></div>
 <script>
 const ICONS = {
+  keyboard: 'M20 5H4c-1.1 0-1.99.9-1.99 2L2 17c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z',
   home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
   back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
   recents: 'M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z',
@@ -42,12 +45,13 @@ const ICONS = {
   mute: 'M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z',
   pin: 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z',
   paste: 'M19 2h-4.18C14.4.84 13.3 0 12 0S9.6.84 9.18 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z',
+  bubble: 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z',
   leave: 'M10.09 15.59 11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z',
   close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z'
 };
 const TEXT = {
-  en: { connecting: 'Connecting to your PC', reconnecting: 'Connection lost, reconnecting', booting: 'Starting the virtual phone', bootingSub: 'The first start can take a minute.', starting: 'Opening the screen', home: 'Home', back: 'Back', recents: 'Recent apps', notif: 'Notifications', rotate: 'Rotate', sound: 'Sound', muted: 'Muted', pin: 'Lock me in', pinned: 'Unlock', paste: 'Paste from this phone', leave: 'Leave', retry: 'Try again', tip: 'Tap with three fingers to open the menu.', errNotPaired: 'This phone is not paired with the PC anymore', errMissing: 'This virtual phone is no longer on the PC', errStart: 'The PC could not open this virtual phone', errTaken: 'This virtual phone was opened on another phone', errLost: 'Cannot reach your PC', errLostSub: 'Check that Twinphone is open on it and that you are on the same network.' },
-  fr: { connecting: 'Connexion à votre PC', reconnecting: 'Connexion perdue, reconnexion', booting: 'Démarrage du téléphone virtuel', bootingSub: 'Le premier démarrage peut prendre une minute.', starting: "Ouverture de l'écran", home: 'Accueil', back: 'Retour', recents: 'Apps récentes', notif: 'Notifications', rotate: 'Pivoter', sound: 'Son', muted: 'Muet', pin: 'Me garder dedans', pinned: 'Libérer', paste: 'Coller depuis ce téléphone', leave: 'Quitter', retry: 'Réessayer', tip: 'Touchez avec trois doigts pour ouvrir le menu.', errNotPaired: "Ce téléphone n'est plus appairé avec le PC", errMissing: "Ce téléphone virtuel n'est plus sur le PC", errStart: "Le PC n'a pas pu ouvrir ce téléphone virtuel", errTaken: 'Ce téléphone virtuel a été ouvert sur un autre téléphone', errLost: 'Impossible de joindre votre PC', errLostSub: 'Vérifiez que Twinphone y est ouvert et que vous êtes sur le même réseau.' }
+  en: { connecting: 'Connecting to your PC', reconnecting: 'Connection lost, reconnecting', booting: 'Starting the virtual phone', bootingSub: 'The first start can take a minute.', starting: 'Opening the screen', home: 'Home', back: 'Back', recents: 'Recent apps', notif: 'Notifications', keyboard: 'Keyboard', rotate: 'Rotate', sound: 'Sound', muted: 'Muted', pin: 'Lock me in', pinned: 'Unlock', paste: 'Paste from this phone', bubble: 'Floating button', leave: 'Leave', retry: 'Try again', tip: 'Tap with three fingers to open the menu.', errNotPaired: 'This phone is not paired with the PC anymore', errMissing: 'This virtual phone is no longer on the PC', errStart: 'The PC could not open this virtual phone', errTaken: 'This virtual phone was opened on another phone', errLost: 'Cannot reach your PC', errLostSub: 'Check that Twinphone is open on it and that you are on the same network.' },
+  fr: { connecting: 'Connexion à votre PC', reconnecting: 'Connexion perdue, reconnexion', booting: 'Démarrage du téléphone virtuel', bootingSub: 'Le premier démarrage peut prendre une minute.', starting: "Ouverture de l'écran", home: 'Accueil', back: 'Retour', recents: 'Apps récentes', notif: 'Notifications', keyboard: 'Clavier', rotate: 'Pivoter', sound: 'Son', muted: 'Muet', pin: 'Me garder dedans', pinned: 'Libérer', paste: 'Coller depuis ce téléphone', bubble: 'Bouton flottant', leave: 'Quitter', retry: 'Réessayer', tip: 'Touchez avec trois doigts pour ouvrir le menu.', errNotPaired: "Ce téléphone n'est plus appairé avec le PC", errMissing: "Ce téléphone virtuel n'est plus sur le PC", errStart: "Le PC n'a pas pu ouvrir ce téléphone virtuel", errTaken: 'Ce téléphone virtuel a été ouvert sur un autre téléphone', errLost: 'Impossible de joindre votre PC', errLostSub: 'Vérifiez que Twinphone y est ouvert et que vous êtes sur le même réseau.' }
 };
 let S = {};
 try { S = JSON.parse(window.Native ? Native.settings() : '{}'); } catch { }
@@ -89,8 +93,8 @@ window.show = (state, extra) => {
       el('div', { className: 'head' }, el('img', { src: 'icon.svg', alt: '' }), el('b', {}, info.name || 'Twinphone'), el('button', { className: 'icon', ariaLabel: 'Close', onclick: () => act('close') }, icon('close'))),
       el('div', { className: 'grid' },
         tile('home', t('home'), 'home'), tile('recents', t('recents'), 'recents'),
-        tile('notif', t('notif'), 'notifications'), tile('rotate', t('rotate'), 'rotate'), tile(info.muted ? 'mute' : 'sound', info.muted ? t('muted') : t('sound'), 'sound', !info.muted),
-        tile('pin', info.pinned ? t('pinned') : t('pin'), 'pin', info.pinned), tile('paste', t('paste'), 'paste'), tile('leave', t('leave'), 'leave')));
+        tile('notif', t('notif'), 'notifications'), tile('keyboard', t('keyboard'), 'keyboard'), tile('rotate', t('rotate'), 'rotate'), tile(info.muted ? 'mute' : 'sound', info.muted ? t('muted') : t('sound'), 'sound', !info.muted),
+        tile('pin', info.pinned ? t('pinned') : t('pin'), 'pin', info.pinned), tile('paste', t('paste'), 'paste'), tile('bubble', t('bubble'), 'bubble', info.bubble), tile('leave', t('leave'), 'leave')));
     stage.append(panel);
     stage.onclick = e => { if (e.target === stage) act('close'); };
     return;

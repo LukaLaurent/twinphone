@@ -89,6 +89,16 @@ namespace Twinphone
             { "menuStart", new[] { "Start {0}", "Démarrer {0}" } },
             { "menuStop", new[] { "Stop {0}", "Arrêter {0}" } },
             { "balloonPaired", new[] { "{0} is now paired.", "{0} est maintenant appairé." } },
+            { "stateChecking", new[] { "Checking", "Vérification" } },
+            { "wReady", new[] { "Your Android phone, running on this PC.", "Votre téléphone Android, sur ce PC." } },
+            { "wRunning", new[] { "Already running, next to the clock.", "Déjà ouvert, à côté de l'horloge." } },
+            { "wDesktop", new[] { "Shortcut on the desktop", "Raccourci sur le bureau" } },
+            { "wStartMenu", new[] { "Shortcut in the Start menu", "Raccourci dans le menu Démarrer" } },
+            { "wHint", new[] { "Open Twinphone.cmd again to change this.", "Rouvrez Twinphone.cmd pour changer ces choix." } },
+            { "wLaunch", new[] { "Launch Twinphone", "Lancer Twinphone" } },
+            { "wSave", new[] { "Save only", "Enregistrer" } },
+            { "wStop", new[] { "Stop", "Arrêter" } },
+            { "wError", new[] { "The shortcuts could not be updated: {0}", "Les raccourcis n'ont pas pu être modifiés : {0}" } },
             { "quitting", new[] { "Turning off the virtual phones", "Extinction des téléphones virtuels" } },
         };
 

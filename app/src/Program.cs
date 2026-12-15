@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Twinphone")]
-[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace Twinphone
 {
@@ -21,6 +21,8 @@ namespace Twinphone
         internal static string AppDir;
         internal static readonly bool Demo = Environment.GetEnvironmentVariable("TWINPHONE_DEMO") == "1";
 
+        internal static readonly bool PhoneKeyboard = Environment.GetEnvironmentVariable("TWINPHONE_PHONEKEYS") == "1";
+
         public static string Version
         {
             get { Version v = typeof(Program).Assembly.GetName().Version; return v.Major + "." + v.Minor + "." + v.Build; }
@@ -29,15 +31,18 @@ namespace Twinphone
         internal static string DataDir { get { return Path.Combine(Root, "data"); } }
         internal static string LogsDir { get { return Path.Combine(Root, "logs"); } }
 
-        internal static string LaunchCommand
+        internal static string LauncherExe { get { return Path.Combine(Environment.SystemDirectory, "conhost.exe"); } }
+
+        internal static string LauncherArgs
         {
             get
             {
-                string sys = Environment.SystemDirectory;
-                return "\"" + Path.Combine(sys, "conhost.exe") + "\" --headless \"" + Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe") +
+                return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
                        "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Script + "\"";
             }
         }
+
+        internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + LauncherArgs; } }
 
         public static int RunFromScript(string scriptPath, string[] args)
         {
@@ -57,6 +62,19 @@ namespace Twinphone
             if (test >= 0) Environment.Exit(DevTools.SelfTest(test + 1 < a.Count ? a[test + 1] : null));
             bool autostart = a.Contains("--autostart");
 
+            try { Application.EnableVisualStyles(); } catch { }
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
+
+            if (a.Contains("--welcome"))
+            {
+                WelcomeChoice choice = WelcomeForm.Ask(IsRunning());
+                if (choice == WelcomeChoice.None) return 0;
+                if (choice == WelcomeChoice.Stop) { Signal(Id + "-exit"); return 0; }
+            }
+
             bool created;
             using (Mutex mutex = new Mutex(true, Id, out created))
             {
@@ -65,12 +83,6 @@ namespace Twinphone
                     if (!autostart) Signal(Id + "-show");
                     return 0;
                 }
-                try { Application.EnableVisualStyles(); } catch { }
-                try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
-                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
-
                 using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, Id + "-show"))
                 using (EventWaitHandle exit = new EventWaitHandle(false, EventResetMode.AutoReset, Id + "-exit"))
                 {
@@ -96,6 +108,12 @@ namespace Twinphone
                 }
             }
             return 0;
+        }
+
+        private static bool IsRunning()
+        {
+            try { using (Mutex.OpenExisting(Id)) return true; }
+            catch { return false; }
         }
 
         private static void Signal(string name)

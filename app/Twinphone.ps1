@@ -394,7 +394,7 @@ namespace Twinphone
         private readonly JObj opts;
         public readonly string Sid;
         private readonly bool audio;
-        private Process server;
+        private Process server, typing;
         private int fwd;
         private string link;
         private TcpClient lv, la, lc;
@@ -519,6 +519,34 @@ namespace Twinphone
             if (audio) Relay(la, pa, "audio", 96 << 10, false);
             Pump(lc, pc, "control-down");
             Pump(pc, lc, "control-up");
+            if (Device.External || Program.PhoneKeyboard) WatchTyping();
+        }
+
+        private void WatchTyping()
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(Sdk.Adb, "-P " + Adb.ServerPort + " -s " + link +
+                " shell \"while echo $(dumpsys input_method 2>/dev/null | grep -m1 -o 'mInputShown=[a-z]*'); do sleep 0.4; done\"");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            bool shown = false;
+            Process p = Process.Start(psi);
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null || closed) return;
+                bool now = e.Data.Contains("=true");
+                if (now == shown) return;
+                shown = now;
+                try { Bridge.SendTo(main, new JObj().Put("t", "ime").Put("on", now)); } catch { }
+            };
+            p.BeginOutputReadLine();
+            typing = p;
+            if (closed) StopTyping();
+        }
+
+        private void StopTyping()
+        {
+            try { if (typing != null && !typing.HasExited) typing.Kill(); } catch { }
         }
 
         public bool Attach(string kind, TcpClient c)
@@ -711,6 +739,7 @@ namespace Twinphone
                 try { if (t != null) t.Close(); } catch { }
             }
             try { if (server != null && !server.HasExited) server.Kill(); } catch { }
+            StopTyping();
             string serial = link ?? Device.Serial;
             int port = fwd;
             if (serial != null && port > 0) ThreadPool.QueueUserWorkItem(delegate { Adb.Run("-s " + serial + " forward --remove tcp:" + port, 8000); });
@@ -1303,6 +1332,7 @@ namespace Twinphone
         private readonly Settings cfg;
         private Timer timer;
         private int refreshing;
+        public bool Checked { get; private set; }
         public event Action Changed;
 
         public DeviceManager(Settings cfg)
@@ -1312,6 +1342,15 @@ namespace Twinphone
 
         public void Begin()
         {
+            if (!Program.Demo)
+            {
+                try
+                {
+                    List<VirtualPhone> saved = ReadAvds();
+                    lock (gate) { list.Clear(); list.AddRange(saved); }
+                }
+                catch (Exception ex) { Log.Error("Read phones: " + ex.Message); }
+            }
             timer = new Timer(delegate { Refresh(); }, null, 300, 5000);
         }
 
@@ -1344,6 +1383,7 @@ namespace Twinphone
         {
             if (Program.Demo)
             {
+                Checked = true;
                 lock (gate)
                 {
                     list.Clear();
@@ -1355,7 +1395,8 @@ namespace Twinphone
             }
             List<VirtualPhone> avds = ReadAvds();
             Dictionary<string, string> adb = Sdk.ToolsReady ? Adb.Devices() : new Dictionary<string, string>();
-            if (Sdk.ToolsReady && cfg.FindOthers) FindOthers(adb);
+            HashSet<int> open = ListeningPorts();
+            if (Sdk.ToolsReady && cfg.FindOthers) FindOthers(adb, open);
             Dictionary<string, string> running = new Dictionary<string, string>();
             List<VirtualPhone> others = new List<VirtualPhone>();
             foreach (KeyValuePair<string, string> d in adb)
@@ -1364,6 +1405,8 @@ namespace Twinphone
                 {
                     if (d.Value != "device") continue;
                     string name;
+                    int console;
+                    if (!int.TryParse(d.Key.Substring(9), out console) || !open.Contains(console)) continue;
                     if (!serialNames.TryGetValue(d.Key, out name))
                     {
                         string o = Adb.Run("-s " + d.Key + " emu avd name", 8000);
@@ -1417,10 +1460,9 @@ namespace Twinphone
                     next.Add(cur ?? o);
                 }
                 foreach (VirtualPhone p in list) if (p.Task != null && !next.Contains(p)) next.Add(p);
-                bool changed = next.Count != list.Count;
-                if (!changed) for (int i = 0; i < next.Count; i++) if (next[i] != list[i]) changed = true;
                 list.Clear();
                 list.AddRange(next);
+                Checked = true;
             }
             Raise();
         }
@@ -1440,7 +1482,7 @@ namespace Twinphone
             return p;
         }
 
-        private void FindOthers(Dictionary<string, string> adb)
+        private void FindOthers(Dictionary<string, string> adb, HashSet<int> open)
         {
             foreach (KeyValuePair<string, string> d in new List<KeyValuePair<string, string>>(adb))
             {
@@ -1454,7 +1496,7 @@ namespace Twinphone
             foreach (int port in OtherPorts)
             {
                 string serial = "127.0.0.1:" + port;
-                if (adb.ContainsKey(serial) || !PortOpen(port)) continue;
+                if (adb.ContainsKey(serial) || !open.Contains(port)) continue;
                 string o = Adb.Run("connect " + serial, 6000);
                 if (o.Contains("connected")) { Log.Info("Found another emulator at " + serial); adb[serial] = "device"; }
             }
@@ -1462,19 +1504,11 @@ namespace Twinphone
                 adb[d.Key] = d.Value;
         }
 
-        private static bool PortOpen(int port)
+        private static HashSet<int> ListeningPorts()
         {
-            try
-            {
-                using (TcpClient c = new TcpClient())
-                {
-                    IAsyncResult r = c.BeginConnect(IPAddress.Loopback, port, null, null);
-                    bool ok = r.AsyncWaitHandle.WaitOne(150) && c.Connected;
-                    try { c.EndConnect(r); } catch { }
-                    return ok;
-                }
-            }
-            catch { return false; }
+            HashSet<int> ports = new HashSet<int>();
+            foreach (IPEndPoint e in System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()) ports.Add(e.Port);
+            return ports;
         }
 
         private static List<VirtualPhone> ReadAvds()
@@ -1610,10 +1644,11 @@ namespace Twinphone
 
         private static int FreePort(Dictionary<string, string> adb)
         {
+            HashSet<int> used = ListeningPorts();
             for (int port = 5554; port <= 5584; port += 2)
             {
                 if (adb.ContainsKey("emulator-" + port)) continue;
-                if (PortOpen(port) || PortOpen(port + 1)) continue;
+                if (used.Contains(port) || used.Contains(port + 1)) continue;
                 return port;
             }
             throw new Exception("No free emulator port");
@@ -1832,6 +1867,25 @@ namespace Twinphone
                     for (int t = 0; t < tabs.Length; t++) Shot(app, t, Path.Combine(dir, theme + "-" + lang + "-" + tabs[t] + ".png"));
                 }
             }
+            foreach (string theme in themes)
+                foreach (string lang in langs)
+                    foreach (bool running in new[] { false, true })
+                    {
+                        Settings c = new Settings();
+                        c.Theme = theme;
+                        c.Language = lang;
+                        using (WelcomeForm f = new WelcomeForm(running, c))
+                        {
+                            f.Location = new Point(-30000, -30000);
+                            f.Show();
+                            Application.DoEvents();
+                            using (Bitmap b = new Bitmap(f.Width, f.Height))
+                            {
+                                f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome" + (running ? "-running" : "") + ".png"), ImageFormat.Png);
+                            }
+                        }
+                    }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
             Mark[] marks = { Mark.Off, Mark.Ready, Mark.Live };
             using (Bitmap sheet = new Bitmap(360, 3 * 140))
@@ -2568,6 +2622,16 @@ namespace Twinphone
             { "menuStart", new[] { "Start {0}", "Démarrer {0}" } },
             { "menuStop", new[] { "Stop {0}", "Arrêter {0}" } },
             { "balloonPaired", new[] { "{0} is now paired.", "{0} est maintenant appairé." } },
+            { "stateChecking", new[] { "Checking", "Vérification" } },
+            { "wReady", new[] { "Your Android phone, running on this PC.", "Votre téléphone Android, sur ce PC." } },
+            { "wRunning", new[] { "Already running, next to the clock.", "Déjà ouvert, à côté de l'horloge." } },
+            { "wDesktop", new[] { "Shortcut on the desktop", "Raccourci sur le bureau" } },
+            { "wStartMenu", new[] { "Shortcut in the Start menu", "Raccourci dans le menu Démarrer" } },
+            { "wHint", new[] { "Open Twinphone.cmd again to change this.", "Rouvrez Twinphone.cmd pour changer ces choix." } },
+            { "wLaunch", new[] { "Launch Twinphone", "Lancer Twinphone" } },
+            { "wSave", new[] { "Save only", "Enregistrer" } },
+            { "wStop", new[] { "Stop", "Arrêter" } },
+            { "wError", new[] { "The shortcuts could not be updated: {0}", "Les raccourcis n'ont pas pu être modifiés : {0}" } },
             { "quitting", new[] { "Turning off the virtual phones", "Extinction des téléphones virtuels" } },
         };
 
@@ -2806,7 +2870,7 @@ namespace Twinphone
         private string Signature()
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append(Sdk.ToolsReady).Append(app.SetupBusy).Append(app.SetupError).Append(app.FirewallReady).Append(app.Br.PairCode).Append(L.Lang);
+            sb.Append(Sdk.ToolsReady).Append(app.Dm.Checked).Append(app.SetupBusy).Append(app.SetupError).Append(app.FirewallReady).Append(app.Br.PairCode).Append(L.Lang);
             foreach (VirtualPhone v in app.Dm.Snapshot())
                 sb.Append('|').Append(v.Id).Append(v.Name).Append(v.State).Append(v.InUse).Append(v.Task == null).Append(v.Error);
             foreach (Session s in app.Br.Sessions()) sb.Append('#').Append(s.Sid);
@@ -2835,7 +2899,7 @@ namespace Twinphone
             content.Controls.Add(status);
 
             Card pair = new Card(sc);
-            pair.Bounds = new Rectangle(pad, status.Bottom + D(14), cw, D(96));
+            pair.Bounds = new Rectangle(pad, status.Bottom + D(14), cw, D(app.FirewallReady ? 96 : 108));
             Label pl = Ui.Text(L.T("pairCode"), Fonts.Body(13f * sc), p.Muted, p.Surface);
             pl.Location = new Point(D(20), D(14));
             pair.Controls.Add(pl);
@@ -2875,14 +2939,15 @@ namespace Twinphone
             List<VirtualPhone> phones = app.Dm.Snapshot();
             if (phones.Count == 0)
             {
-                Label e = Ui.Centered(L.T("empty"), Fonts.Body(14f * sc), p.Muted, p.Surface, list.Width, 0);
+                Label e = Ui.Centered(L.T("empty"), Fonts.Body(14f * sc), p.Muted, p.Surface, list.Width - D(8), 0);
+                e.Left = D(4);
                 e.Top = (list.Height - e.Height) / 2;
                 list.Controls.Add(e);
                 return;
             }
             Pane host = new Pane();
             host.BackColor = p.Surface;
-            host.Bounds = new Rectangle(D(2), D(2), list.Width - D(4), list.Height - D(4));
+            host.Bounds = new Rectangle(D(5), D(5), list.Width - D(10), list.Height - D(10));
             host.AutoScroll = true;
             list.Controls.Add(host);
             int rowH = D(68), y = 0;
@@ -2927,7 +2992,7 @@ namespace Twinphone
                     if (v.State == DevState.Off) app.Dm.StartAsync(v);
                     else if (v.State == DevState.On || v.State == DevState.Starting) app.Dm.StopAsync(v);
                 }, 34);
-                act.Enabled = v.State == DevState.Off || v.State == DevState.On;
+                act.Enabled = app.Dm.Checked && (v.State == DevState.Off || v.State == DevState.On);
                 act.Location = new Point(right - act.Width, (h - act.Height) / 2);
                 row.Controls.Add(act);
                 right = act.Left - D(10);
@@ -2950,13 +3015,14 @@ namespace Twinphone
             rowDetails[v.Id] = detail;
         }
 
-        private static string DetailText(VirtualPhone v)
+        private string DetailText(VirtualPhone v)
         {
             if (v.Task != null) return v.Detail() + ", " + v.Task;
             if (v.InUse) return v.Detail() + ", " + L.T("stateInUse");
             if (v.External) return v.Detail();
             string st = v.State == DevState.On ? L.T("stateOn") : v.State == DevState.Starting ? L.T("stateStarting") : v.State == DevState.Stopping ? L.T("stateStopping") : L.T("stateOff");
             if (v.State == DevState.Off && v.Error != null) return v.Error;
+            if (v.State == DevState.Off && !app.Dm.Checked) st = L.T("stateChecking");
             return v.Detail() + ", " + st;
         }
 
@@ -3319,7 +3385,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Twinphone")]
-[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace Twinphone
 {
@@ -3332,6 +3398,8 @@ namespace Twinphone
         internal static string AppDir;
         internal static readonly bool Demo = Environment.GetEnvironmentVariable("TWINPHONE_DEMO") == "1";
 
+        internal static readonly bool PhoneKeyboard = Environment.GetEnvironmentVariable("TWINPHONE_PHONEKEYS") == "1";
+
         public static string Version
         {
             get { Version v = typeof(Program).Assembly.GetName().Version; return v.Major + "." + v.Minor + "." + v.Build; }
@@ -3340,15 +3408,18 @@ namespace Twinphone
         internal static string DataDir { get { return Path.Combine(Root, "data"); } }
         internal static string LogsDir { get { return Path.Combine(Root, "logs"); } }
 
-        internal static string LaunchCommand
+        internal static string LauncherExe { get { return Path.Combine(Environment.SystemDirectory, "conhost.exe"); } }
+
+        internal static string LauncherArgs
         {
             get
             {
-                string sys = Environment.SystemDirectory;
-                return "\"" + Path.Combine(sys, "conhost.exe") + "\" --headless \"" + Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe") +
+                return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
                        "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Script + "\"";
             }
         }
+
+        internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + LauncherArgs; } }
 
         public static int RunFromScript(string scriptPath, string[] args)
         {
@@ -3368,6 +3439,19 @@ namespace Twinphone
             if (test >= 0) Environment.Exit(DevTools.SelfTest(test + 1 < a.Count ? a[test + 1] : null));
             bool autostart = a.Contains("--autostart");
 
+            try { Application.EnableVisualStyles(); } catch { }
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
+
+            if (a.Contains("--welcome"))
+            {
+                WelcomeChoice choice = WelcomeForm.Ask(IsRunning());
+                if (choice == WelcomeChoice.None) return 0;
+                if (choice == WelcomeChoice.Stop) { Signal(Id + "-exit"); return 0; }
+            }
+
             bool created;
             using (Mutex mutex = new Mutex(true, Id, out created))
             {
@@ -3376,12 +3460,6 @@ namespace Twinphone
                     if (!autostart) Signal(Id + "-show");
                     return 0;
                 }
-                try { Application.EnableVisualStyles(); } catch { }
-                try { Application.SetCompatibleTextRenderingDefault(false); } catch { }
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
-                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
-
                 using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, Id + "-show"))
                 using (EventWaitHandle exit = new EventWaitHandle(false, EventResetMode.AutoReset, Id + "-exit"))
                 {
@@ -3407,6 +3485,12 @@ namespace Twinphone
                 }
             }
             return 0;
+        }
+
+        private static bool IsRunning()
+        {
+            try { using (Mutex.OpenExisting(Id)) return true; }
+            catch { return false; }
         }
 
         private static void Signal(string name)
@@ -3743,6 +3827,7 @@ namespace Twinphone
         public string LastDevice = "";
         public int Port = 27190;
         public bool Temporary;
+        public bool Welcomed;
 
         private static string FilePath { get { return Path.Combine(Program.DataDir, "settings.ini"); } }
 
@@ -3764,6 +3849,7 @@ namespace Twinphone
                         {
                             case "language": s.Language = v == "fr" ? "fr" : "en"; break;
                             case "theme": s.Theme = v == "light" || v == "dark" ? v : "system"; break;
+                            case "welcomed": s.Welcomed = Bool(v, false); break;
                             case "startup": s.StartWithWindows = Bool(v, s.StartWithWindows); break;
                             case "stoponquit": s.StopOnQuit = Bool(v, s.StopOnQuit); break;
                             case "showwindow": s.ShowWindow = Bool(v, s.ShowWindow); break;
@@ -3789,6 +3875,7 @@ namespace Twinphone
                 lines.Add("language=" + Language);
                 lines.Add("theme=" + Theme);
                 lines.Add("startup=" + B(StartWithWindows));
+                lines.Add("welcomed=" + B(Welcomed));
                 lines.Add("stoponquit=" + B(StopOnQuit));
                 lines.Add("showwindow=" + B(ShowWindow));
                 lines.Add("findothers=" + B(FindOthers));
@@ -4245,7 +4332,7 @@ namespace Twinphone
                 {
                     if (x.State == DevState.Off) Dm.StartAsync(x); else Dm.StopAsync(x);
                 });
-                it.Enabled = (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting) && v.Task == null;
+                it.Enabled = Dm.Checked && (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting) && v.Task == null;
                 menu.Items.Add(it);
                 count++;
             }
@@ -4471,6 +4558,315 @@ namespace Twinphone
         public override Color ImageMarginGradientEnd { get { return P.Surface; } }
         public override Color SeparatorDark { get { return P.Border; } }
         public override Color SeparatorLight { get { return P.Surface; } }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Twinphone
+{
+    internal enum WelcomeChoice { None, Launch, Open, Stop }
+
+    internal sealed class WelcomeForm : Form
+    {
+        private const int W = 520;
+        private readonly bool running;
+        private readonly float sc;
+        private readonly Settings cfg;
+        private readonly Timer fade = new Timer();
+        private Toggle desktop, startMenu, startup;
+        private Bitmap logo;
+        private bool leaving;
+
+        public WelcomeChoice Choice { get; private set; }
+
+        public static WelcomeChoice Ask(bool running)
+        {
+            using (WelcomeForm f = new WelcomeForm(running, Settings.Load()))
+            {
+                f.Opacity = 0;
+                Application.Run(f);
+                return f.Choice;
+            }
+        }
+
+        public WelcomeForm(bool running, Settings cfg)
+        {
+            this.running = running;
+            this.cfg = cfg;
+            L.Lang = cfg.Language;
+            Theme.Apply(cfg.Theme);
+            MonitorInfo m = Monitors.AtCursor();
+            sc = m == null ? 1f : m.Dpi / 96f;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            Text = "Twinphone";
+            Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+            BackColor = Theme.P.Bg;
+            ClientSize = new Size(D(W), D(400));
+            Build();
+            if (m != null) Location = new Point(m.Work.Left + (m.Work.Width - Width) / 2, m.Work.Top + (m.Work.Height - Height) / 2);
+            fade.Interval = 15;
+            fade.Tick += OnFade;
+            MouseDown += Drag;
+        }
+
+        private int D(float v) { return (int)Math.Round(v * sc); }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int round = 2;
+                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
+                Color c = Theme.P.Border;
+                int colorRef = c.R | (c.G << 8) | (c.B << 16);
+                Native.DwmSetWindowAttribute(Handle, 34, ref colorRef, 4);
+            }
+            catch { }
+        }
+
+        private void Build()
+        {
+            Palette p = Theme.P;
+            int pad = D(28), cw = ClientSize.Width - 2 * pad;
+            logo = Icons.App(D(56), Mark.Ready);
+            ImageBox icon = new ImageBox(sc, logo);
+            icon.Location = new Point(pad, D(30));
+            icon.MouseDown += Drag;
+            Controls.Add(icon);
+
+            CloseButton close = new CloseButton(sc);
+            close.Location = new Point(ClientSize.Width - D(15) - close.Width, D(15));
+            close.Click += delegate { Finish(WelcomeChoice.None); };
+            Controls.Add(close);
+
+            int tx = icon.Right + D(16);
+            Label title = Ui.Text("Twinphone", Fonts.Head(24f * sc), p.Text, p.Bg);
+            Label sub = Ui.Text(L.T(running ? "wRunning" : "wReady"), Fonts.Body(13.5f * sc), p.Muted, p.Bg);
+            sub.MaximumSize = new Size(ClientSize.Width - tx - pad, 0);
+            int block = title.PreferredHeight + D(2) + sub.PreferredHeight;
+            title.Location = new Point(tx, icon.Top + (icon.Height - block) / 2);
+            sub.Location = new Point(tx + D(1), title.Top + title.PreferredHeight + D(2));
+            title.MouseDown += Drag;
+            Controls.Add(title);
+            Controls.Add(sub);
+
+            bool hasDesktop = File.Exists(Shortcuts.DesktopPath), hasMenu = File.Exists(Shortcuts.StartMenuPath);
+            bool first = !hasDesktop && !hasMenu && !cfg.Welcomed;
+            desktop = new Toggle(sc, first || hasDesktop);
+            startMenu = new Toggle(sc, first || hasMenu);
+            startup = new Toggle(sc, Startup.IsSet());
+            List<KeyValuePair<string, Toggle>> rows = new List<KeyValuePair<string, Toggle>>();
+            rows.Add(new KeyValuePair<string, Toggle>("wDesktop", desktop));
+            rows.Add(new KeyValuePair<string, Toggle>("wStartMenu", startMenu));
+            if (!running) rows.Add(new KeyValuePair<string, Toggle>("startup", startup));
+
+            int row = D(58);
+            Card card = new Card(sc);
+            card.Bounds = new Rectangle(pad, icon.Bottom + D(26), cw, row * rows.Count);
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (i > 0) card.Dividers.Add(row * i);
+                Label t = Ui.Text(L.T(rows[i].Key), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
+                t.Location = new Point(D(20), row * i + (row - t.PreferredHeight) / 2);
+                Toggle g = rows[i].Value;
+                g.Location = new Point(cw - D(20) - g.Width, row * i + (row - g.Height) / 2);
+                card.Controls.Add(t);
+                card.Controls.Add(g);
+            }
+            Controls.Add(card);
+
+            Label hint = Ui.Text(L.T("wHint"), Fonts.Body(13f * sc), p.Muted, p.Bg);
+            hint.MaximumSize = new Size(cw, 0);
+            hint.Location = new Point(pad + D(2), card.Bottom + D(14));
+            Controls.Add(hint);
+
+            PillButton main = new PillButton(sc, L.T(running ? "menuOpen" : "wLaunch"), true, delegate
+            {
+                Save();
+                Finish(running ? WelcomeChoice.Open : WelcomeChoice.Launch);
+            });
+            PillButton other = new PillButton(sc, L.T(running ? "wStop" : "wSave"), false, delegate
+            {
+                Save();
+                Finish(running ? WelcomeChoice.Stop : WelcomeChoice.None);
+            });
+            main.Location = new Point(pad + cw - main.Width, hint.Top + hint.PreferredHeight + D(24));
+            other.Location = new Point(main.Left - D(10) - other.Width, main.Top);
+            Label version = Ui.Text(L.F("versionLabel", Program.Version), Fonts.Body(13f * sc), p.Muted, p.Bg);
+            version.Location = new Point(pad + D(2), main.Top + (main.Height - version.PreferredHeight) / 2);
+            Controls.Add(version);
+            Controls.Add(main);
+            Controls.Add(other);
+            ClientSize = new Size(ClientSize.Width, main.Bottom + D(26));
+            ActiveControl = main;
+        }
+
+        private void Save()
+        {
+            try { Shortcuts.Apply(startMenu.Checked, desktop.Checked); }
+            catch (Exception ex)
+            {
+                Log.Error("Shortcuts: " + ex.Message);
+                MessageBox.Show(this, L.F("wError", ex.Message), "Twinphone", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            if (running) return;
+            cfg.Welcomed = true;
+            cfg.StartWithWindows = startup.Checked;
+            cfg.Save();
+            if (startup.Checked != Startup.IsSet()) Startup.Set(startup.Checked);
+        }
+
+        private void Finish(WelcomeChoice c)
+        {
+            if (leaving) return;
+            Choice = c;
+            leaving = true;
+            fade.Start();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { Finish(WelcomeChoice.None); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Activate();
+            fade.Start();
+        }
+
+        private void OnFade(object sender, EventArgs e)
+        {
+            if (leaving)
+            {
+                if (Opacity <= 0.15) { fade.Stop(); Close(); }
+                else Opacity -= 0.15;
+            }
+            else if (Opacity >= 0.85) { Opacity = 1; fade.Stop(); }
+            else Opacity += 0.15;
+        }
+
+        private void Drag(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Native.ReleaseCapture();
+            Native.SendMessage(Handle, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), IntPtr.Zero);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) fade.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    internal static class Shortcuts
+    {
+        private static string Folder(Environment.SpecialFolder f, string test)
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TWINPHONE_HOME"))) return Environment.GetFolderPath(f);
+            string dir = Path.Combine(Program.DataDir, test);
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        public static string IconPath { get { return Path.Combine(Program.DataDir, "Twinphone.ico"); } }
+        public static string StartMenuPath { get { return Path.Combine(Folder(Environment.SpecialFolder.Programs, "test-menu"), "Twinphone.lnk"); } }
+        public static string DesktopPath { get { return Path.Combine(Folder(Environment.SpecialFolder.DesktopDirectory, "test-desktop"), "Twinphone.lnk"); } }
+
+        public static void Apply(bool startMenu, bool desktop)
+        {
+            if (startMenu || desktop) WriteIcon(IconPath);
+            Set(StartMenuPath, startMenu);
+            Set(DesktopPath, desktop);
+        }
+
+        private static void Set(string lnk, bool on)
+        {
+            if (on) { Create(lnk); Log.Info("Shortcut saved: " + lnk); }
+            else if (File.Exists(lnk)) { File.Delete(lnk); Log.Info("Shortcut removed: " + lnk); }
+        }
+
+        private static void Create(string lnk)
+        {
+            Type t = Type.GetTypeFromProgID("WScript.Shell");
+            object shell = Activator.CreateInstance(t);
+            try
+            {
+                object s = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                string[,] values =
+                {
+                    { "TargetPath", Program.LauncherExe }, { "Arguments", Program.LauncherArgs },
+                    { "WorkingDirectory", Program.AppDir }, { "Description", "Twinphone" }, { "IconLocation", IconPath + ",0" }
+                };
+                for (int i = 0; i < values.GetLength(0); i++)
+                    s.GetType().InvokeMember(values[i, 0], BindingFlags.SetProperty, null, s, new object[] { values[i, 1] });
+                s.GetType().InvokeMember("WindowStyle", BindingFlags.SetProperty, null, s, new object[] { 7 });
+                s.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, s, null);
+                Marshal.FinalReleaseComObject(s);
+            }
+            finally { Marshal.FinalReleaseComObject(shell); }
+        }
+
+        private static void WriteIcon(string path)
+        {
+            int[] sizes = { 16, 20, 24, 32, 48, 64, 256 };
+            List<byte[]> images = new List<byte[]>();
+            foreach (int size in sizes)
+                using (Bitmap b = Icons.App(size, Mark.Ready))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    b.Save(ms, ImageFormat.Png);
+                    images.Add(ms.ToArray());
+                }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using (BinaryWriter w = new BinaryWriter(File.Create(path)))
+            {
+                w.Write((short)0);
+                w.Write((short)1);
+                w.Write((short)sizes.Length);
+                int offset = 6 + 16 * sizes.Length;
+                for (int i = 0; i < sizes.Length; i++)
+                {
+                    byte dim = (byte)(sizes[i] == 256 ? 0 : sizes[i]);
+                    w.Write(dim);
+                    w.Write(dim);
+                    w.Write((short)0);
+                    w.Write((short)1);
+                    w.Write((short)32);
+                    w.Write(images[i].Length);
+                    w.Write(offset);
+                    offset += images[i].Length;
+                }
+                foreach (byte[] img in images) w.Write(img);
+            }
+        }
     }
 }
 '@,

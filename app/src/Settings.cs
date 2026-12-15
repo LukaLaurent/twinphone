@@ -19,6 +19,7 @@ namespace Twinphone
         public string LastDevice = "";
         public int Port = 27190;
         public bool Temporary;
+        public bool Welcomed;
 
         private static string FilePath { get { return Path.Combine(Program.DataDir, "settings.ini"); } }
 
@@ -40,6 +41,7 @@ namespace Twinphone
                         {
                             case "language": s.Language = v == "fr" ? "fr" : "en"; break;
                             case "theme": s.Theme = v == "light" || v == "dark" ? v : "system"; break;
+                            case "welcomed": s.Welcomed = Bool(v, false); break;
                             case "startup": s.StartWithWindows = Bool(v, s.StartWithWindows); break;
                             case "stoponquit": s.StopOnQuit = Bool(v, s.StopOnQuit); break;
                             case "showwindow": s.ShowWindow = Bool(v, s.ShowWindow); break;
@@ -65,6 +67,7 @@ namespace Twinphone
                 lines.Add("language=" + Language);
                 lines.Add("theme=" + Theme);
                 lines.Add("startup=" + B(StartWithWindows));
+                lines.Add("welcomed=" + B(Welcomed));
                 lines.Add("stoponquit=" + B(StopOnQuit));
                 lines.Add("showwindow=" + B(ShowWindow));
                 lines.Add("findothers=" + B(FindOthers));

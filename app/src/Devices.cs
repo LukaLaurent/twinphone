@@ -170,6 +170,7 @@ namespace Twinphone
         private readonly Settings cfg;
         private Timer timer;
         private int refreshing;
+        public bool Checked { get; private set; }
         public event Action Changed;
 
         public DeviceManager(Settings cfg)
@@ -179,6 +180,15 @@ namespace Twinphone
 
         public void Begin()
         {
+            if (!Program.Demo)
+            {
+                try
+                {
+                    List<VirtualPhone> saved = ReadAvds();
+                    lock (gate) { list.Clear(); list.AddRange(saved); }
+                }
+                catch (Exception ex) { Log.Error("Read phones: " + ex.Message); }
+            }
             timer = new Timer(delegate { Refresh(); }, null, 300, 5000);
         }
 
@@ -211,6 +221,7 @@ namespace Twinphone
         {
             if (Program.Demo)
             {
+                Checked = true;
                 lock (gate)
                 {
                     list.Clear();
@@ -222,7 +233,8 @@ namespace Twinphone
             }
             List<VirtualPhone> avds = ReadAvds();
             Dictionary<string, string> adb = Sdk.ToolsReady ? Adb.Devices() : new Dictionary<string, string>();
-            if (Sdk.ToolsReady && cfg.FindOthers) FindOthers(adb);
+            HashSet<int> open = ListeningPorts();
+            if (Sdk.ToolsReady && cfg.FindOthers) FindOthers(adb, open);
             Dictionary<string, string> running = new Dictionary<string, string>();
             List<VirtualPhone> others = new List<VirtualPhone>();
             foreach (KeyValuePair<string, string> d in adb)
@@ -231,6 +243,8 @@ namespace Twinphone
                 {
                     if (d.Value != "device") continue;
                     string name;
+                    int console;
+                    if (!int.TryParse(d.Key.Substring(9), out console) || !open.Contains(console)) continue;
                     if (!serialNames.TryGetValue(d.Key, out name))
                     {
                         string o = Adb.Run("-s " + d.Key + " emu avd name", 8000);
@@ -284,10 +298,9 @@ namespace Twinphone
                     next.Add(cur ?? o);
                 }
                 foreach (VirtualPhone p in list) if (p.Task != null && !next.Contains(p)) next.Add(p);
-                bool changed = next.Count != list.Count;
-                if (!changed) for (int i = 0; i < next.Count; i++) if (next[i] != list[i]) changed = true;
                 list.Clear();
                 list.AddRange(next);
+                Checked = true;
             }
             Raise();
         }
@@ -307,7 +320,7 @@ namespace Twinphone
             return p;
         }
 
-        private void FindOthers(Dictionary<string, string> adb)
+        private void FindOthers(Dictionary<string, string> adb, HashSet<int> open)
         {
             foreach (KeyValuePair<string, string> d in new List<KeyValuePair<string, string>>(adb))
             {
@@ -321,7 +334,7 @@ namespace Twinphone
             foreach (int port in OtherPorts)
             {
                 string serial = "127.0.0.1:" + port;
-                if (adb.ContainsKey(serial) || !PortOpen(port)) continue;
+                if (adb.ContainsKey(serial) || !open.Contains(port)) continue;
                 string o = Adb.Run("connect " + serial, 6000);
                 if (o.Contains("connected")) { Log.Info("Found another emulator at " + serial); adb[serial] = "device"; }
             }
@@ -329,19 +342,11 @@ namespace Twinphone
                 adb[d.Key] = d.Value;
         }
 
-        private static bool PortOpen(int port)
+        private static HashSet<int> ListeningPorts()
         {
-            try
-            {
-                using (TcpClient c = new TcpClient())
-                {
-                    IAsyncResult r = c.BeginConnect(IPAddress.Loopback, port, null, null);
-                    bool ok = r.AsyncWaitHandle.WaitOne(150) && c.Connected;
-                    try { c.EndConnect(r); } catch { }
-                    return ok;
-                }
-            }
-            catch { return false; }
+            HashSet<int> ports = new HashSet<int>();
+            foreach (IPEndPoint e in System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()) ports.Add(e.Port);
+            return ports;
         }
 
         private static List<VirtualPhone> ReadAvds()
@@ -477,10 +482,11 @@ namespace Twinphone
 
         private static int FreePort(Dictionary<string, string> adb)
         {
+            HashSet<int> used = ListeningPorts();
             for (int port = 5554; port <= 5584; port += 2)
             {
                 if (adb.ContainsKey("emulator-" + port)) continue;
-                if (PortOpen(port) || PortOpen(port + 1)) continue;
+                if (used.Contains(port) || used.Contains(port + 1)) continue;
                 return port;
             }
             throw new Exception("No free emulator port");

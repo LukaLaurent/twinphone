@@ -23,7 +23,7 @@ $ps1 = Join-Path $root 'Twinphone.ps1'
 
 $cmd = "@echo off`r`n" +
        "start `"`" `"%SystemRoot%\System32\conhost.exe`" --headless `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" " +
-       "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"%~dp0app\Twinphone.ps1`"`r`n"
+       "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"%~dp0app\Twinphone.ps1`" --welcome`r`n"
 [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $root) 'Twinphone.cmd'), $cmd)
 
 Write-Host 'Built:' -ForegroundColor Green

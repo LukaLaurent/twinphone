@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -26,6 +27,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.window.OnBackInvokedCallback;
@@ -61,6 +63,13 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
     private String lastClip = "";
     private boolean ignoreNextRemoteClip;
     private OnBackInvokedCallback backCallback;
+    private Typer typer;
+    private Bubble bubble;
+    private boolean remoteTyping, keysWanted, keysShown, keysManual;
+    private int keysHeight;
+    private float tapY;
+    private long tapTime = -10000, keysClosedAt = -10000;
+    private boolean backSent;
 
     private final long[] lastX = new long[16], lastY = new long[16];
     private final boolean[] forwarded = new boolean[16];
@@ -98,6 +107,40 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
         surface.setOnTouchListener((v, e) -> onTouch(e));
         root.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
+        typer = new Typer(this, new Typer.Host() {
+            @Override
+            public void onTyped(int removed, String added) {
+                Control c = control;
+                if (c == null) return;
+                for (int i = 0; i < removed; i++) c.press(KeyEvent.KEYCODE_DEL);
+                if (!added.isEmpty()) c.type(added);
+            }
+
+            @Override
+            public void onEnter() {
+                press(KeyEvent.KEYCODE_ENTER);
+            }
+        });
+        root.addView(typer, new FrameLayout.LayoutParams(2, 2, Gravity.TOP | Gravity.START));
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            onKeys(in.isVisible(WindowInsets.Type.ime()), in.getInsets(WindowInsets.Type.ime()).bottom);
+            return WindowInsets.CONSUMED;
+        });
+
+        bubble = new Bubble(this, settings.optString("lang").equals("fr"), settings.optBoolean("bubbleRight", true), (float) settings.optDouble("bubbleHeight", 0.4), new Bubble.Host() {
+            @Override
+            public void onBubble(String action) {
+                doAction(action);
+            }
+
+            @Override
+            public void onBubbleMoved(boolean right, float height) {
+                prefs.set("bubbleRight", right);
+                prefs.set("bubbleHeight", (double) height);
+            }
+        });
+        root.addView(bubble, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         overlay = new WebView(this);
         overlay.setBackgroundColor(Color.TRANSPARENT);
         overlay.getSettings().setJavaScriptEnabled(true);
@@ -119,7 +162,8 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = () -> {
                 if (overlay.getVisibility() == View.VISIBLE && isMenuOpen()) closeMenu();
-                else press(KeyEvent.KEYCODE_BACK);
+                else if (bubble.isOpen()) bubble.close();
+                else if (!backClosesKeys()) press(KeyEvent.KEYCODE_BACK);
             };
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
@@ -143,6 +187,61 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
             }
         };
         overlayState("connecting", null);
+    }
+
+    private void showKeys() {
+        keysWanted = true;
+        typer.reset();
+        typer.setFocusable(true);
+        typer.setFocusableInTouchMode(true);
+        typer.requestFocus();
+        InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        typer.post(() -> {
+            if (keysWanted) im.showSoftInput(typer, 0);
+        });
+    }
+
+    private void hideKeys() {
+        keysWanted = false;
+        keysManual = false;
+        InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        im.hideSoftInputFromWindow(typer.getWindowToken(), 0);
+        typer.setFocusable(false);
+    }
+
+    private boolean backClosesKeys() {
+        if (keysShown) {
+            InputMethodManager im = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            im.hideSoftInputFromWindow(typer.getWindowToken(), 0);
+            return true;
+        }
+        return SystemClock.uptimeMillis() - keysClosedAt < 300;
+    }
+
+    private void onKeys(boolean shown, int height) {
+        boolean closed = keysShown && !shown;
+        keysShown = shown;
+        keysHeight = shown ? height : 0;
+        shiftForKeys();
+        bubble.setKeys(keysHeight);
+        if (!closed) return;
+        keysClosedAt = SystemClock.uptimeMillis();
+        immersive();
+        typer.setFocusable(false);
+        if (keysWanted && remoteTyping && settings.optBoolean("autoKeys", true)) press(KeyEvent.KEYCODE_BACK);
+        keysWanted = false;
+        keysManual = false;
+        remoteTyping = false;
+    }
+
+    private void shiftForKeys() {
+        float move = 0;
+        if (keysHeight > 0) {
+            float line = SystemClock.uptimeMillis() - tapTime > (keysManual ? 20000 : 4000) ? 0 : tapY;
+            float room = 72 * getResources().getDisplayMetrics().density;
+            move = Math.max(0, Math.min(keysHeight, line + room - (root.getHeight() - keysHeight)));
+        }
+        surface.animate().translationY(-move).setDuration(160).start();
     }
 
     private void readIntent(Intent i) {
@@ -192,6 +291,7 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
     protected void onStart() {
         super.onStart();
         settings = prefs.settings();
+        bubble.setVisibility(settings.optBoolean("bubble", false) ? View.VISIBLE : View.GONE);
         attempts = 0;
         connect();
         if (orientation.canDetectOrientation()) orientation.enable();
@@ -330,6 +430,15 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
             attempts = 99;
             ui.post(() -> overlayState("error", m.optString("reason").equals("missing") ? "missing" : "start"));
             l.close();
+        } else if ("ime".equals(t)) {
+            boolean on = m.optBoolean("on");
+            ui.post(() -> {
+                if (link != l) return;
+                remoteTyping = on;
+                App.log("Text field " + (on ? "opened" : "closed"));
+                if (on && settings.optBoolean("autoKeys", true)) showKeys();
+                else if (!on && keysWanted && !keysManual) hideKeys();
+            });
         } else if ("keyframe".equals(t)) {
             Control c = control;
             if (c != null) c.simple(17);
@@ -367,6 +476,10 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
     }
 
     private void stopStreams() {
+        ui.post(() -> {
+            remoteTyping = false;
+            if (keysWanted) hideKeys();
+        });
         Video v = video;
         video = null;
         if (v != null) v.stop();
@@ -542,6 +655,10 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();
+                if (!keysShown) {
+                    tapY = surface.getTop() + e.getY(i);
+                    tapTime = SystemClock.uptimeMillis();
+                }
                 int id = e.getPointerId(i);
                 if (id < 16 && forwarded[id]) {
                     forwarded[id] = false;
@@ -579,6 +696,10 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
             if (code == KeyEvent.KEYCODE_BACK) return true;
             return super.dispatchKeyEvent(e);
         }
+        if (code == KeyEvent.KEYCODE_BACK && bubble.isOpen()) {
+            if (e.getAction() == KeyEvent.ACTION_UP) bubble.close();
+            return true;
+        }
         boolean volume = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE;
         if (volume && !settings.optBoolean("volume", true)) return super.dispatchKeyEvent(e);
         Control c = control;
@@ -588,6 +709,13 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
             return true;
         }
         int action = e.getAction() == KeyEvent.ACTION_DOWN ? Control.DOWN : Control.UP;
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == Control.DOWN && e.getRepeatCount() == 0) backSent = !backClosesKeys();
+            if (!backSent) return true;
+            if (action == Control.UP) backSent = false;
+        }
+        if (keysShown && action == Control.DOWN && code == KeyEvent.KEYCODE_DEL) typer.erased();
+        if (keysShown && action == Control.DOWN && code == KeyEvent.KEYCODE_ENTER) typer.reset();
         c.key(action, code, e.getRepeatCount(), e.getMetaState());
         return true;
     }
@@ -631,10 +759,11 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
     }
 
     private void openMenu() {
+        if (keysShown) hideKeys();
         menuOpen = true;
         JSONObject info = new JSONObject();
         try {
-            info.put("name", deviceName).put("muted", muted).put("pinned", pinned()).put("rotate", settings.optBoolean("rotate", true));
+            info.put("name", deviceName).put("muted", muted).put("pinned", pinned()).put("rotate", settings.optBoolean("rotate", true)).put("bubble", settings.optBoolean("bubble", false));
         } catch (Exception ignored) {
         }
         overlayState("menu", info.toString());
@@ -690,6 +819,25 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
         switch (name) {
             case "close":
                 if (video != null) closeMenu();
+                break;
+            case "keyboard":
+                closeMenu();
+                if (keysShown) hideKeys();
+                else {
+                    keysManual = true;
+                    showKeys();
+                }
+                break;
+            case "menu":
+                openMenu();
+                break;
+            case "bubble":
+                boolean b = !settings.optBoolean("bubble", false);
+                prefs.set("bubble", b);
+                settings = prefs.settings();
+                bubble.close();
+                bubble.setVisibility(b ? View.VISIBLE : View.GONE);
+                closeMenu();
                 break;
             case "home":
                 closeMenu();
