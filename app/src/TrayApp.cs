@@ -58,6 +58,8 @@ namespace Twinphone
 
             if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
             SystemEvents.UserPreferenceChanged += OnUserPreference;
+            Install.FixPaths(Sdk.AvdHome);
+            Install.RefreshShortcuts();
             Br.Begin();
             Dm.Begin();
             ThreadPool.QueueUserWorkItem(delegate { FirewallReady = Firewall.Ready(); Notify(); });
@@ -333,6 +335,12 @@ namespace Twinphone
                 Theme.Apply("system");
                 if (was != Theme.P.Dark && window != null) window.Rebuild();
             });
+        }
+
+        public void StopEverything()
+        {
+            Br.End();
+            Dm.Shutdown(true);
         }
 
         public void ExitApp()

@@ -32,12 +32,13 @@ namespace Twinphone
             }
             foreach (string theme in themes)
                 foreach (string lang in langs)
-                    foreach (bool running in new[] { false, true })
                     {
+                        Theme.Apply(theme);
+                        L.Lang = lang;
                         Settings c = new Settings();
                         c.Theme = theme;
                         c.Language = lang;
-                        using (WelcomeForm f = new WelcomeForm(running, c))
+                        using (WelcomeForm f = new WelcomeForm(c, null))
                         {
                             f.Location = new Point(-30000, -30000);
                             f.Show();
@@ -45,9 +46,22 @@ namespace Twinphone
                             using (Bitmap b = new Bitmap(f.Width, f.Height))
                             {
                                 f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
-                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome" + (running ? "-running" : "") + ".png"), ImageFormat.Png);
+                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome.png"), ImageFormat.Png);
                             }
                         }
+                        foreach (string key in new[] { "uninstallAsk", "wDrive" })
+                            using (Form f = Dialogs.Build(null, L.T(key == "wDrive" ? "installTitle" : "uninstallTitle"), L.F(key, "D:\\"), key == "wDrive" ? "OK" : L.T("uninstall"), key == "wDrive" ? null : L.T("cancel"), key != "wDrive"))
+                            {
+                                f.StartPosition = FormStartPosition.Manual;
+                                f.Location = new Point(-30000, -30000);
+                                f.Show();
+                                Application.DoEvents();
+                                using (Bitmap b = new Bitmap(f.Width, f.Height))
+                                {
+                                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                                    b.Save(Path.Combine(dir, theme + "-" + lang + "-" + key + ".png"), ImageFormat.Png);
+                                }
+                            }
                     }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
             Mark[] marks = { Mark.Off, Mark.Ready, Mark.Live };
@@ -135,8 +149,56 @@ namespace Twinphone
             return 0;
         }
 
+        private static int InstallTest()
+        {
+            if (!Program.Test) { Console.WriteLine("Set TWINPHONE_HOME first"); return 2; }
+            int bad = 0;
+            Action<string, bool> check = delegate(string what, bool ok) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); if (!ok) bad++; };
+            string avd = Path.Combine(Sdk.AvdHome, "Test_1.avd");
+            Directory.CreateDirectory(avd);
+            Directory.CreateDirectory(Sdk.Root);
+            File.WriteAllText(Path.Combine(avd, "userdata.img"), "phone");
+            File.WriteAllText(Path.Combine(Sdk.Root, "tool.txt"), "sdk");
+            File.WriteAllText(Path.Combine(Sdk.AvdHome, "Test_1.ini"), "avd.ini.encoding=UTF-8\npath=" + avd + "\ntarget=android-36\n");
+            Settings cfg = Settings.Load();
+            cfg.Save();
+            string oldAvd = Sdk.AvdHome, target = Install.DefaultTarget, data = Path.Combine(target, "data");
+            check("existing phones skip the welcome", !Install.NeedsWelcome(cfg));
+            check("other drive refused", Install.Problem((Program.DataDir[0] == 'Q' ? "R" : "Q") + ":\\Twinphone") != null);
+            check("inside data refused", Install.Problem(Path.Combine(Program.DataDir, "x")) != null);
+            check("target accepted", Install.Problem(target) == null);
+            using (FileStream held = new FileStream(Path.Combine(Sdk.Root, "tool.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                bool failed = false;
+                try { Install.CopyTo(target); } catch (Exception ex) { failed = true; Console.WriteLine("     " + ex.Message); }
+                check("locked file stops the install", failed);
+            }
+            check("phones back in place", File.Exists(Path.Combine(avd, "userdata.img")) && File.Exists(Path.Combine(Sdk.Root, "tool.txt")) && !Directory.Exists(Path.Combine(data, "avd")));
+            string script = Install.CopyTo(target);
+            Install.Register(target, script);
+            Install.Shortcuts(true, true, script, target);
+            check("app files", File.Exists(script) && File.Exists(Path.Combine(target, @"app\server\twin-server.jar")) && File.Exists(Path.Combine(target, @"assets\icon.ico")) && File.Exists(Path.Combine(target, "Twinphone.cmd")));
+            check("phones moved", File.Exists(Path.Combine(data, @"avd\Test_1.avd\userdata.img")) && File.Exists(Path.Combine(data, @"sdk\tool.txt")) && !Directory.Exists(oldAvd));
+            check("phone path updated", File.ReadAllText(Path.Combine(data, @"avd\Test_1.ini")).Contains("path=" + Path.Combine(data, @"avd\Test_1.avd") + "\n"));
+            check("settings copied", File.Exists(Path.Combine(data, "settings.ini")));
+            check("registered", Install.InstalledFolder == target);
+            check("shortcuts", File.Exists(Install.DesktopPath) && File.Exists(Install.StartMenuPath));
+            check("folder with phones refused", MakePhones() && Install.Problem(target) != null);
+            Install.Uninstall();
+            check("unregistered", Install.InstalledFolder == null && !File.Exists(Install.DesktopPath) && !File.Exists(Install.StartMenuPath));
+            Console.WriteLine(bad == 0 ? "All good" : bad + " failed");
+            return bad;
+        }
+
+        private static bool MakePhones()
+        {
+            Directory.CreateDirectory(Path.Combine(Sdk.AvdHome, "Test_2.avd"));
+            return true;
+        }
+
         public static int SelfTest(string name)
         {
+            if (name == "install") return InstallTest();
             Settings cfg = Settings.Load();
             cfg.Port = 27290;
             cfg.Temporary = true;

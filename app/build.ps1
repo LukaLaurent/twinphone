@@ -4,7 +4,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 
 $sourceFiles = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | Sort-Object Name
-$refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll'
+$refs = 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.Management.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll'
 
 $check = Join-Path ([IO.Path]::GetTempPath()) ('Twinphone-check-' + [Guid]::NewGuid().ToString('N') + '.dll')
 & $csc /nologo /target:library /langversion:5 /warn:4 "/out:$check" ($refs | ForEach-Object { "/reference:$_" }) ($sourceFiles | ForEach-Object { $_.FullName })
@@ -23,7 +23,7 @@ $ps1 = Join-Path $root 'Twinphone.ps1'
 
 $cmd = "@echo off`r`n" +
        "start `"`" `"%SystemRoot%\System32\conhost.exe`" --headless `"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" " +
-       "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"%~dp0app\Twinphone.ps1`" --welcome`r`n"
+       "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"%~dp0app\Twinphone.ps1`"`r`n"
 [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $root) 'Twinphone.cmd'), $cmd)
 
 Write-Host 'Built:' -ForegroundColor Green

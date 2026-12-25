@@ -8,17 +8,19 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Twinphone")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace Twinphone
 {
     public static class Program
     {
-        private const string Id = "Local\\Twinphone-6c1f2e88";
+        private static string Id { get { return Test ? "Local\\Twinphone-test" : "Local\\Twinphone-6c1f2e88"; } }
         public const string ServerVersion = "5.0.1";
         internal static string Script;
         internal static string Root;
         internal static string AppDir;
+        internal static string AppRoot { get { return Path.GetDirectoryName(AppDir); } }
+        internal static bool Test { get { return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TWINPHONE_HOME")); } }
         internal static readonly bool Demo = Environment.GetEnvironmentVariable("TWINPHONE_DEMO") == "1";
 
         internal static readonly bool PhoneKeyboard = Environment.GetEnvironmentVariable("TWINPHONE_PHONEKEYS") == "1";
@@ -33,13 +35,12 @@ namespace Twinphone
 
         internal static string LauncherExe { get { return Path.Combine(Environment.SystemDirectory, "conhost.exe"); } }
 
-        internal static string LauncherArgs
+        internal static string LauncherArgs { get { return ArgsFor(Script); } }
+
+        internal static string ArgsFor(string script)
         {
-            get
-            {
-                return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
-                       "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Script + "\"";
-            }
+            return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
+                       "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"";
         }
 
         internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + LauncherArgs; } }
@@ -56,6 +57,8 @@ namespace Twinphone
             if (a.Contains("--exit")) { Signal(Id + "-exit"); return 0; }
             int render = a.IndexOf("--render-ui");
             if (render >= 0 && render + 1 < a.Count) { DevTools.Render(a[render + 1]); return 0; }
+            int assets = a.IndexOf("--write-assets");
+            if (assets >= 0 && assets + 1 < a.Count) { Install.WriteAssets(a[assets + 1]); return 0; }
             int serve = a.IndexOf("--servetest");
             if (serve >= 0) Environment.Exit(DevTools.ServeTest(15));
             int test = a.IndexOf("--selftest");
@@ -68,11 +71,32 @@ namespace Twinphone
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
 
-            if (a.Contains("--welcome"))
+            if (a.Contains("--uninstall"))
             {
-                WelcomeChoice choice = WelcomeForm.Ask(IsRunning());
-                if (choice == WelcomeChoice.None) return 0;
-                if (choice == WelcomeChoice.Stop) { Signal(Id + "-exit"); return 0; }
+                Prepare();
+                if (!Dialogs.Confirm(null, L.T("uninstallTitle"), L.T("uninstallAsk"), L.T("uninstall"), true)) return 0;
+                Signal(Id + "-exit");
+                WaitGone(60000);
+                Install.Uninstall();
+                Dialogs.Info(null, L.T("uninstallTitle"), L.T("uninstallDone"));
+                return 0;
+            }
+
+            if (a.Contains("--wait")) WaitGone(60000);
+
+            if (!autostart && !IsRunning())
+            {
+                Settings cfg = Prepare();
+                if (Install.NeedsWelcome(cfg))
+                {
+                    string installed;
+                    if (WelcomeForm.Ask(cfg, out installed) != DialogResult.OK) return 0;
+                    if (installed != null)
+                    {
+                        Install.Launch(installed);
+                        return 0;
+                    }
+                }
             }
 
             bool created;
@@ -110,6 +134,20 @@ namespace Twinphone
             return 0;
         }
 
+        private static Settings Prepare()
+        {
+            Settings cfg = Settings.Load();
+            L.Lang = cfg.Language;
+            Theme.Apply(cfg.Theme);
+            return cfg;
+        }
+
+        private static void WaitGone(int ms)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (IsRunning() && sw.ElapsedMilliseconds < ms) Thread.Sleep(150);
+        }
+
         private static bool IsRunning()
         {
             try { using (Mutex.OpenExisting(Id)) return true; }
@@ -130,7 +168,7 @@ namespace Twinphone
     internal static class Startup
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string Name = "Twinphone";
+        private static string Name { get { return Program.Test ? "Twinphone-Test" : "Twinphone"; } }
 
         public static void Set(bool on)
         {
@@ -180,6 +218,21 @@ namespace Twinphone
                 }
             }
             catch { return false; }
+        }
+
+        public static void Remove()
+        {
+            if (!Ready()) return;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("netsh.exe", "advfirewall firewall delete rule name=" + Rule);
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process p = Process.Start(psi)) p.WaitForExit(30000);
+                Log.Info("Firewall rule removed");
+            }
+            catch (Exception ex) { Log.Warn("Firewall rule: " + ex.Message); }
         }
 
         public static void Allow(int port)

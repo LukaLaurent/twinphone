@@ -1033,6 +1033,7 @@ namespace Twinphone
     internal sealed class PillButton : Painted
     {
         private readonly bool primary;
+        public bool Danger;
 
         public PillButton(float sc, string text, bool primary, EventHandler click) : this(sc, text, primary, click, 40) { }
 
@@ -1057,14 +1058,14 @@ namespace Twinphone
             Graphics g = Prepare(e);
             Palette p = Theme.P;
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Color fill = !Enabled ? p.HoverFill : primary ? (Hover ? p.OrangeHover : p.Orange) : (Hover ? p.HoverFill : p.Surface);
+            Color fill = !Enabled ? p.HoverFill : Danger ? (Hover ? ControlPaint.Dark(p.Danger, 0.05f) : p.Danger) : primary ? (Hover ? p.OrangeHover : p.Orange) : (Hover ? p.HoverFill : p.Surface);
             using (GraphicsPath path = Icons.Rounded(r, 10 * Sc))
             using (SolidBrush br = new SolidBrush(fill))
             {
                 g.FillPath(br, path);
                 if (!primary && Enabled) using (Pen pen = new Pen(p.Border, Math.Max(1f, Sc))) g.DrawPath(pen, path);
             }
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, !Enabled ? p.Faint : primary ? p.OnOrange : p.Text,
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, !Enabled ? p.Faint : Danger ? Color.White : primary ? p.OnOrange : p.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 10 * Sc);
         }
@@ -1869,12 +1870,13 @@ namespace Twinphone
             }
             foreach (string theme in themes)
                 foreach (string lang in langs)
-                    foreach (bool running in new[] { false, true })
                     {
+                        Theme.Apply(theme);
+                        L.Lang = lang;
                         Settings c = new Settings();
                         c.Theme = theme;
                         c.Language = lang;
-                        using (WelcomeForm f = new WelcomeForm(running, c))
+                        using (WelcomeForm f = new WelcomeForm(c, null))
                         {
                             f.Location = new Point(-30000, -30000);
                             f.Show();
@@ -1882,9 +1884,22 @@ namespace Twinphone
                             using (Bitmap b = new Bitmap(f.Width, f.Height))
                             {
                                 f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
-                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome" + (running ? "-running" : "") + ".png"), ImageFormat.Png);
+                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome.png"), ImageFormat.Png);
                             }
                         }
+                        foreach (string key in new[] { "uninstallAsk", "wDrive" })
+                            using (Form f = Dialogs.Build(null, L.T(key == "wDrive" ? "installTitle" : "uninstallTitle"), L.F(key, "D:\\"), key == "wDrive" ? "OK" : L.T("uninstall"), key == "wDrive" ? null : L.T("cancel"), key != "wDrive"))
+                            {
+                                f.StartPosition = FormStartPosition.Manual;
+                                f.Location = new Point(-30000, -30000);
+                                f.Show();
+                                Application.DoEvents();
+                                using (Bitmap b = new Bitmap(f.Width, f.Height))
+                                {
+                                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                                    b.Save(Path.Combine(dir, theme + "-" + lang + "-" + key + ".png"), ImageFormat.Png);
+                                }
+                            }
                     }
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
             Mark[] marks = { Mark.Off, Mark.Ready, Mark.Live };
@@ -1972,8 +1987,56 @@ namespace Twinphone
             return 0;
         }
 
+        private static int InstallTest()
+        {
+            if (!Program.Test) { Console.WriteLine("Set TWINPHONE_HOME first"); return 2; }
+            int bad = 0;
+            Action<string, bool> check = delegate(string what, bool ok) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); if (!ok) bad++; };
+            string avd = Path.Combine(Sdk.AvdHome, "Test_1.avd");
+            Directory.CreateDirectory(avd);
+            Directory.CreateDirectory(Sdk.Root);
+            File.WriteAllText(Path.Combine(avd, "userdata.img"), "phone");
+            File.WriteAllText(Path.Combine(Sdk.Root, "tool.txt"), "sdk");
+            File.WriteAllText(Path.Combine(Sdk.AvdHome, "Test_1.ini"), "avd.ini.encoding=UTF-8\npath=" + avd + "\ntarget=android-36\n");
+            Settings cfg = Settings.Load();
+            cfg.Save();
+            string oldAvd = Sdk.AvdHome, target = Install.DefaultTarget, data = Path.Combine(target, "data");
+            check("existing phones skip the welcome", !Install.NeedsWelcome(cfg));
+            check("other drive refused", Install.Problem((Program.DataDir[0] == 'Q' ? "R" : "Q") + ":\\Twinphone") != null);
+            check("inside data refused", Install.Problem(Path.Combine(Program.DataDir, "x")) != null);
+            check("target accepted", Install.Problem(target) == null);
+            using (FileStream held = new FileStream(Path.Combine(Sdk.Root, "tool.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                bool failed = false;
+                try { Install.CopyTo(target); } catch (Exception ex) { failed = true; Console.WriteLine("     " + ex.Message); }
+                check("locked file stops the install", failed);
+            }
+            check("phones back in place", File.Exists(Path.Combine(avd, "userdata.img")) && File.Exists(Path.Combine(Sdk.Root, "tool.txt")) && !Directory.Exists(Path.Combine(data, "avd")));
+            string script = Install.CopyTo(target);
+            Install.Register(target, script);
+            Install.Shortcuts(true, true, script, target);
+            check("app files", File.Exists(script) && File.Exists(Path.Combine(target, @"app\server\twin-server.jar")) && File.Exists(Path.Combine(target, @"assets\icon.ico")) && File.Exists(Path.Combine(target, "Twinphone.cmd")));
+            check("phones moved", File.Exists(Path.Combine(data, @"avd\Test_1.avd\userdata.img")) && File.Exists(Path.Combine(data, @"sdk\tool.txt")) && !Directory.Exists(oldAvd));
+            check("phone path updated", File.ReadAllText(Path.Combine(data, @"avd\Test_1.ini")).Contains("path=" + Path.Combine(data, @"avd\Test_1.avd") + "\n"));
+            check("settings copied", File.Exists(Path.Combine(data, "settings.ini")));
+            check("registered", Install.InstalledFolder == target);
+            check("shortcuts", File.Exists(Install.DesktopPath) && File.Exists(Install.StartMenuPath));
+            check("folder with phones refused", MakePhones() && Install.Problem(target) != null);
+            Install.Uninstall();
+            check("unregistered", Install.InstalledFolder == null && !File.Exists(Install.DesktopPath) && !File.Exists(Install.StartMenuPath));
+            Console.WriteLine(bad == 0 ? "All good" : bad + " failed");
+            return bad;
+        }
+
+        private static bool MakePhones()
+        {
+            Directory.CreateDirectory(Path.Combine(Sdk.AvdHome, "Test_2.avd"));
+            return true;
+        }
+
         public static int SelfTest(string name)
         {
+            if (name == "install") return InstallTest();
             Settings cfg = Settings.Load();
             cfg.Port = 27290;
             cfg.Temporary = true;
@@ -2218,6 +2281,129 @@ namespace Twinphone
 @'
 using System;
 using System.Drawing;
+using System.Windows.Forms;
+
+namespace Twinphone
+{
+    internal static class Dialogs
+    {
+        public static bool Confirm(IWin32Window owner, string title, string text, string action, bool danger)
+        {
+            using (Form f = Build(owner, title, text, action, L.T("cancel"), danger))
+            {
+                if (owner == null) { f.StartPosition = FormStartPosition.CenterScreen; f.ShowInTaskbar = true; }
+                return f.ShowDialog(owner) == DialogResult.OK;
+            }
+        }
+
+        public static void Info(IWin32Window owner, string title, string text)
+        {
+            using (Form f = Build(owner, title, text, "OK", null, false))
+            {
+                if (owner == null) { f.StartPosition = FormStartPosition.CenterScreen; f.ShowInTaskbar = true; }
+                f.ShowDialog(owner);
+            }
+        }
+
+        public static Form Build(IWin32Window owner, string title, string text, string action, string cancel, bool danger)
+        {
+            MonitorInfo m = Monitors.AtCursor();
+            float sc = m == null ? 1f : m.Dpi / 96f;
+            Func<float, int> D = delegate(float v) { return (int)Math.Round(v * sc); };
+            Palette p = Theme.P;
+            Form f = new DialogShell();
+            f.Text = "Twinphone";
+            f.BackColor = p.Bg;
+            f.Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+            int w = D(440), pad = D(26);
+            Label t = Ui.Text(title, Fonts.Head(19f * sc), p.Text, p.Bg);
+            t.Location = new Point(pad, D(24));
+            t.MaximumSize = new Size(w - 2 * pad, 0);
+            f.Controls.Add(t);
+            Label b = Ui.Text(text, Fonts.Body(14f * sc), p.Muted, p.Bg);
+            b.Location = new Point(pad, t.Top + t.PreferredHeight + D(10));
+            b.MaximumSize = new Size(w - 2 * pad, 0);
+            f.Controls.Add(b);
+            int y = b.Top + b.PreferredHeight + D(26);
+            PillButton ok = new PillButton(sc, action, true, delegate { f.DialogResult = DialogResult.OK; f.Close(); });
+            if (danger) ok.Danger = true;
+            ok.Location = new Point(w - pad - ok.Width, y);
+            f.Controls.Add(ok);
+            if (cancel != null)
+            {
+                PillButton no = new PillButton(sc, cancel, false, delegate { f.DialogResult = DialogResult.Cancel; f.Close(); });
+                no.Location = new Point(ok.Left - D(10) - no.Width, y);
+                f.Controls.Add(no);
+            }
+            f.ClientSize = new Size(w, ok.Bottom + D(24));
+            f.StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
+            f.ActiveControl = ok;
+            return f;
+        }
+    }
+
+    internal class DialogShell : Form
+    {
+        public DialogShell()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            ShowInTaskbar = false;
+            KeyPreview = true;
+            DoubleBuffered = true;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Frame.Apply(Handle);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Native.ReleaseCapture();
+            Native.SendMessage(Handle, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), IntPtr.Zero);
+        }
+    }
+
+    internal static class Frame
+    {
+        public static void Apply(IntPtr hwnd)
+        {
+            try
+            {
+                int round = 2;
+                Native.DwmSetWindowAttribute(hwnd, 33, ref round, 4);
+                Color c = Theme.P.Border;
+                int colorRef = c.R | (c.G << 8) | (c.B << 16);
+                Native.DwmSetWindowAttribute(hwnd, 34, ref colorRef, 4);
+            }
+            catch { }
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 
@@ -2331,6 +2517,684 @@ namespace Twinphone
                 g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
                 g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
             }
+        }
+    }
+}
+'@,
+@'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Management;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace Twinphone
+{
+    internal static class Install
+    {
+        private static string KeyName { get { return Program.Test ? "Twinphone-Test" : "Twinphone"; } }
+        private static string UninstallKey { get { return @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + KeyName; } }
+
+        public static string LocalDir
+        {
+            get { return Program.Test ? Path.Combine(Program.DataDir, "local") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Twinphone"); }
+        }
+
+        public static string DefaultTarget
+        {
+            get
+            {
+                string env = Environment.GetEnvironmentVariable("TWINPHONE_INSTALL");
+                if (!string.IsNullOrEmpty(env)) return env;
+                return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs"), "Twinphone");
+            }
+        }
+
+        private static string FlagPath { get { return Path.Combine(LocalDir, "install.ini"); } }
+        public static string IconPath { get { return Path.Combine(LocalDir, "Twinphone.ico"); } }
+
+        private static string Folder(Environment.SpecialFolder f, string test)
+        {
+            if (!Program.Test) return Environment.GetFolderPath(f);
+            string dir = Path.Combine(Program.DataDir, test);
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        public static string DesktopPath { get { return Path.Combine(Folder(Environment.SpecialFolder.DesktopDirectory, "test-desktop"), "Twinphone.lnk"); } }
+        public static string StartMenuPath { get { return Path.Combine(Folder(Environment.SpecialFolder.Programs, "test-menu"), "Twinphone.lnk"); } }
+
+        public static string InstalledFolder
+        {
+            get
+            {
+                try
+                {
+                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallKey))
+                    {
+                        string loc = k == null ? null : k.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc) && Directory.Exists(loc)) return loc;
+                    }
+                }
+                catch { }
+                return null;
+            }
+        }
+
+        private static bool Same(string a, string b)
+        {
+            if (a == null || b == null) return false;
+            try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+
+        public static bool IsInstalledCopy { get { return Same(Program.AppRoot, InstalledFolder); } }
+
+        public static bool HasPhones { get { return Directory.Exists(Sdk.Root) || (Directory.Exists(Sdk.AvdHome) && Directory.GetFileSystemEntries(Sdk.AvdHome).Length > 0); } }
+
+        private static bool InSetupFolder { get { return Program.AppRoot.StartsWith(LocalDir + "\\", StringComparison.OrdinalIgnoreCase); } }
+
+        public static bool NeedsWelcome(Settings cfg)
+        {
+            return !IsInstalledCopy && !File.Exists(FlagPath) && (InSetupFolder || !(cfg.Welcomed || HasPhones));
+        }
+
+        public static string SuggestedTarget
+        {
+            get
+            {
+                string d = DefaultTarget, here = Path.GetPathRoot(Program.DataDir);
+                return !HasPhones || SameDrive(d) ? d : Path.Combine(here, "Twinphone");
+            }
+        }
+
+        private static bool SameDrive(string target)
+        {
+            return string.Equals(Path.GetPathRoot(Path.GetFullPath(target)), Path.GetPathRoot(Program.DataDir), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string Problem(string target)
+        {
+            if (Same(target, Program.AppRoot)) return null;
+            if (Path.GetFullPath(target).StartsWith(Program.DataDir + "\\", StringComparison.OrdinalIgnoreCase)) return L.T("wInside");
+            if (!HasPhones) return null;
+            if (!SameDrive(target)) return L.F("wDrive", Path.GetPathRoot(Program.DataDir).TrimEnd('\\'));
+            string data = Path.Combine(target, "data");
+            return Directory.Exists(Path.Combine(data, "avd")) || Directory.Exists(Path.Combine(data, "sdk")) ? L.T("wTaken") : null;
+        }
+
+        public static void MarkAsked()
+        {
+            try
+            {
+                Directory.CreateDirectory(LocalDir);
+                File.WriteAllText(FlagPath, "asked=true\nscript=" + Program.Script + "\n");
+            }
+            catch (Exception ex) { Log.Warn("Install flag: " + ex.Message); }
+        }
+
+        public static string CopyTo(string target)
+        {
+            if (Same(target, Program.AppRoot)) return Program.Script;
+            string src = Program.AppRoot;
+            Directory.CreateDirectory(Path.Combine(target, "app"));
+            File.Copy(Path.Combine(src, "Twinphone.cmd"), Path.Combine(target, "Twinphone.cmd"), true);
+            File.Copy(Program.Script, Path.Combine(Path.Combine(target, "app"), "Twinphone.ps1"), true);
+            CopyDir(Path.Combine(src, "assets"), Path.Combine(target, "assets"));
+            CopyDir(Path.Combine(src, @"app\server"), Path.Combine(target, @"app\server"));
+            string data = Path.Combine(target, "data");
+            Directory.CreateDirectory(data);
+            foreach (string name in new[] { "settings.ini", "phones.ini", "pc.id" })
+            {
+                string f = Path.Combine(Program.DataDir, name), to = Path.Combine(data, name);
+                if (File.Exists(f) && !File.Exists(to)) File.Copy(f, to);
+            }
+            ClearWebMark(Path.Combine(target, "app"));
+            MovePhones(data);
+            Log.Info("Installed to " + target);
+            return Path.Combine(Path.Combine(target, "app"), "Twinphone.ps1");
+        }
+
+        private static void MovePhones(string data)
+        {
+            string avd = Path.Combine(data, "avd"), sdk = Path.Combine(data, "sdk");
+            bool movedAvd = false;
+            if (HasPhones) StopPrograms(Program.DataDir);
+            try
+            {
+                if (Directory.Exists(Sdk.AvdHome)) { MoveDir(Sdk.AvdHome, avd); movedAvd = true; }
+                if (Directory.Exists(Sdk.Root)) MoveDir(Sdk.Root, sdk);
+            }
+            catch
+            {
+                if (movedAvd) MoveDir(avd, Sdk.AvdHome);
+                throw;
+            }
+            if (movedAvd) FixPaths(avd);
+        }
+
+        private static void MoveDir(string from, string to)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { Directory.Move(from, to); break; }
+                catch (IOException) { if (i >= 20) throw; }
+                catch (UnauthorizedAccessException) { if (i >= 20) throw; }
+                System.Threading.Thread.Sleep(500);
+            }
+            Log.Info("Moved " + from + " to " + to);
+        }
+
+        public static void FixPaths(string avd)
+        {
+            if (!Directory.Exists(avd)) return;
+            foreach (string ini in Directory.GetFiles(avd, "*.ini"))
+            {
+                string dir = Path.Combine(avd, Path.GetFileNameWithoutExtension(ini) + ".avd");
+                if (!Directory.Exists(dir)) continue;
+                string[] lines = File.ReadAllLines(ini, Encoding.UTF8);
+                bool changed = false;
+                for (int i = 0; i < lines.Length; i++)
+                    if (lines[i].StartsWith("path=") && !Same(lines[i].Substring(5), dir)) { lines[i] = "path=" + dir; changed = true; }
+                if (!changed) continue;
+                File.WriteAllText(ini, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+                Log.Info("Path updated in " + ini);
+            }
+        }
+
+        private static void StopPrograms(string folder)
+        {
+            foreach (Process p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (!p.MainModule.FileName.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                    Log.Info("Closing " + p.ProcessName);
+                    p.Kill();
+                    p.WaitForExit(5000);
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool DeleteFileW(string path);
+
+        public static void ClearWebMark(string dir)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) DeleteFileW(f + ":Zone.Identifier");
+            }
+            catch (Exception ex) { Log.Warn("Web mark: " + ex.Message); }
+        }
+
+        private static void CopyDir(string from, string to)
+        {
+            if (!Directory.Exists(from)) return;
+            Directory.CreateDirectory(to);
+            foreach (string f in Directory.GetFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+            foreach (string d in Directory.GetDirectories(from)) CopyDir(d, Path.Combine(to, Path.GetFileName(d)));
+        }
+
+        public static void Register(string target, string script)
+        {
+            try
+            {
+                WriteIcon(IconPath);
+                string ico = Path.Combine(Path.Combine(target, "assets"), "icon.ico");
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(UninstallKey))
+                {
+                    k.SetValue("DisplayName", Program.Test ? "Twinphone (test)" : "Twinphone");
+                    k.SetValue("DisplayVersion", Program.Version);
+                    k.SetValue("Publisher", "NovaFox");
+                    k.SetValue("DisplayIcon", File.Exists(ico) ? ico : IconPath);
+                    k.SetValue("InstallLocation", target);
+                    k.SetValue("UninstallString", "\"" + Program.LauncherExe + "\" " + Program.ArgsFor(script) + " --uninstall");
+                    k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                    k.SetValue("EstimatedSize", 1024, RegistryValueKind.DWord);
+                }
+                Log.Info("Registered in Apps");
+            }
+            catch (Exception ex) { Log.Warn("Register: " + ex.Message); }
+        }
+
+        public static void Shortcuts(bool desktop, bool startMenu, string script, string root)
+        {
+            if (desktop) Create(DesktopPath, script, root); else Remove(DesktopPath);
+            if (startMenu) Create(StartMenuPath, script, root); else Remove(StartMenuPath);
+        }
+
+        public static void RefreshShortcuts()
+        {
+            if (!IsInstalledCopy) return;
+            try
+            {
+                if (File.Exists(DesktopPath)) Create(DesktopPath, Program.Script, Program.AppRoot);
+                if (File.Exists(StartMenuPath)) Create(StartMenuPath, Program.Script, Program.AppRoot);
+            }
+            catch (Exception ex) { Log.Warn("Shortcut refresh: " + ex.Message); }
+        }
+
+        public static void Launch(string script)
+        {
+            Spawn("\"" + Program.LauncherExe + "\" " + Program.ArgsFor(script) + " --wait", Path.GetDirectoryName(Path.GetDirectoryName(script)));
+            Log.Info("Started installed copy: " + script);
+        }
+
+        private static void Spawn(string commandLine, string dir)
+        {
+            try
+            {
+                using (ManagementClass mc = new ManagementClass("Win32_Process"))
+                {
+                    object[] a = { commandLine, dir, null, null };
+                    mc.InvokeMethod("Create", a);
+                    return;
+                }
+            }
+            catch (Exception ex) { Log.Warn("WMI start: " + ex.Message); }
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c start \"\" " + commandLine);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = dir;
+            Process.Start(psi);
+        }
+
+        public static void Uninstall()
+        {
+            string folder = InstalledFolder;
+            try { Remove(DesktopPath); } catch (Exception ex) { Log.Warn(ex.Message); }
+            try { Remove(StartMenuPath); } catch (Exception ex) { Log.Warn(ex.Message); }
+            Startup.Set(false);
+            if (!Program.Test) Firewall.Remove();
+            try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch (Exception ex) { Log.Warn(ex.Message); }
+            Log.Info("Uninstalled" + (folder != null ? " from " + folder : ""));
+            List<string> targets = new List<string>();
+            if (folder != null) targets.Add(folder);
+            targets.Add(LocalDir);
+            StringBuilder list = new StringBuilder();
+            foreach (string t in targets) list.Append(list.Length > 0 ? "," : "").Append("'").Append(t.Replace("'", "''")).Append("'");
+            string cmd = "$p = " + Process.GetCurrentProcess().Id + "; try { Wait-Process -Id $p -Timeout 60 -ErrorAction SilentlyContinue } catch { }; Start-Sleep -Milliseconds 800; " +
+                         "foreach ($f in @(" + list + ")) { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($f + '\\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $f); $i++) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 } }";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd));
+            Spawn("\"" + Program.LauncherExe + "\" --headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
+                  "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encoded, Path.GetTempPath());
+        }
+
+        private static void Remove(string lnk)
+        {
+            if (!File.Exists(lnk)) return;
+            File.Delete(lnk);
+            Log.Info("Shortcut removed: " + lnk);
+        }
+
+        private static void Create(string lnk, string script, string root)
+        {
+            Directory.CreateDirectory(LocalDir);
+            WriteIcon(IconPath);
+            Link(lnk, Program.LauncherExe, Program.ArgsFor(script), root, IconPath, 7);
+            Log.Info("Shortcut created: " + lnk);
+        }
+
+        private static void Link(string lnk, string target, string args, string root, string icon, int style)
+        {
+            Type t = Type.GetTypeFromProgID("WScript.Shell");
+            object shell = Activator.CreateInstance(t);
+            try
+            {
+                object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                Type st = sc.GetType();
+                st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
+                st.InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { args });
+                st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { root });
+                st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "Twinphone" });
+                st.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { style });
+                st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon + ",0" });
+                st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+                Marshal.FinalReleaseComObject(sc);
+            }
+            finally { Marshal.FinalReleaseComObject(shell); }
+        }
+
+        public static void WriteIcon(string path)
+        {
+            int[] sizes = { 16, 20, 24, 32, 48, 64, 256 };
+            List<byte[]> images = new List<byte[]>();
+            foreach (int s in sizes)
+                using (Bitmap b = Icons.App(s, Mark.Ready))
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    b.Save(ms, ImageFormat.Png);
+                    images.Add(ms.ToArray());
+                }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            using (BinaryWriter w = new BinaryWriter(File.Create(path)))
+            {
+                w.Write((short)0);
+                w.Write((short)1);
+                w.Write((short)sizes.Length);
+                int offset = 6 + 16 * sizes.Length;
+                for (int i = 0; i < sizes.Length; i++)
+                {
+                    byte dim = (byte)(sizes[i] >= 256 ? 0 : sizes[i]);
+                    w.Write(dim);
+                    w.Write(dim);
+                    w.Write((short)0);
+                    w.Write((short)1);
+                    w.Write((short)32);
+                    w.Write(images[i].Length);
+                    w.Write(offset);
+                    offset += images[i].Length;
+                }
+                foreach (byte[] img in images) w.Write(img);
+            }
+        }
+
+        public static void WriteAssets(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            using (Bitmap b = Icons.App(256, Mark.Ready)) b.Save(Path.Combine(dir, "logo.png"), ImageFormat.Png);
+            WriteIcon(Path.Combine(dir, "icon.ico"));
+        }
+    }
+
+    internal sealed class WelcomeForm : DialogShell
+    {
+        private readonly Settings cfg;
+        private readonly float sc;
+        private OptionRow installRow, hereRow;
+        private Label pathLabel;
+        private PillButton change, go;
+        private Card card;
+        private Toggle desktop, startMenu, startup;
+        private string target = Install.SuggestedTarget;
+        private readonly Action prepare;
+        private bool install = true;
+        public string InstalledScript;
+        public bool Prepared;
+        private bool busy;
+
+        public static DialogResult Ask(Settings cfg, out string installed)
+        {
+            using (WelcomeForm f = new WelcomeForm(cfg, null))
+            {
+                f.StartPosition = FormStartPosition.CenterScreen;
+                f.ShowInTaskbar = true;
+                DialogResult r = f.ShowDialog();
+                installed = f.InstalledScript;
+                return r;
+            }
+        }
+
+        public WelcomeForm(Settings cfg, Action prepare)
+        {
+            this.prepare = prepare;
+            this.cfg = cfg;
+            MonitorInfo m = Monitors.AtCursor();
+            sc = m == null ? 1f : m.Dpi / 96f;
+            Text = "Twinphone";
+            Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+            BackColor = Theme.P.Bg;
+            Build();
+        }
+
+        private int D(float v) { return (int)Math.Round(v * sc); }
+
+        private void Build()
+        {
+            Palette p = Theme.P;
+            int w = D(560), pad = D(28), cw = w - 2 * pad;
+            ImageBox logo = new ImageBox(sc, Icons.App(D(60), Mark.Ready));
+            logo.Location = new Point(pad, D(28));
+            Controls.Add(logo);
+            CloseButton close = new CloseButton(sc);
+            close.Location = new Point(w - D(15) - close.Width, D(15));
+            close.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(close);
+            Label title = Ui.Text(L.T("wTitle"), Fonts.Head(22f * sc), p.Text, p.Bg);
+            Label sub = Ui.Text(L.T("wSub"), Fonts.Body(14f * sc), p.Muted, p.Bg);
+            int tx = logo.Right + D(18);
+            int block = title.PreferredHeight + D(2) + sub.PreferredHeight;
+            title.Location = new Point(tx, logo.Top + (logo.Height - block) / 2);
+            sub.Location = new Point(tx + D(1), title.Top + title.PreferredHeight + D(2));
+            Controls.Add(title);
+            Controls.Add(sub);
+
+            installRow = new OptionRow(sc, L.T("wInstall"), L.T(Install.HasPhones ? "wInstallMove" : "wInstallText"), true);
+            installRow.Bounds = new Rectangle(pad, logo.Bottom + D(26), cw, D(122));
+            installRow.Click += delegate { Pick(true); };
+            Controls.Add(installRow);
+            pathLabel = Ui.Text(target, Fonts.Body(12.5f * sc), p.Text, p.Surface);
+            pathLabel.AutoSize = false;
+            pathLabel.AutoEllipsis = true;
+            change = new PillButton(sc, L.T("change"), false, delegate { ChangeTarget(); }, 34);
+            change.Location = new Point(cw - D(16) - change.Width, D(74));
+            pathLabel.Bounds = new Rectangle(D(50), change.Top + (change.Height - D(20)) / 2, change.Left - D(62), D(20));
+            pathLabel.Click += delegate { Pick(true); };
+            installRow.Controls.Add(pathLabel);
+            installRow.Controls.Add(change);
+
+            hereRow = new OptionRow(sc, L.T("wHere"), L.T("wHereText"), false);
+            hereRow.Bounds = new Rectangle(pad, installRow.Bottom + D(10), cw, D(74));
+            hereRow.Click += delegate { Pick(false); };
+            Controls.Add(hereRow);
+
+            card = new Card(sc);
+            int row = D(54);
+            card.Bounds = new Rectangle(pad, hereRow.Bottom + D(18), cw, row * 3);
+            desktop = new Toggle(sc, true);
+            startMenu = new Toggle(sc, true);
+            startup = new Toggle(sc, cfg.StartWithWindows);
+            string[] keys = { "wDesktop", "wStartMenu", "startup" };
+            Toggle[] toggles = { desktop, startMenu, startup };
+            for (int i = 0; i < 3; i++)
+            {
+                if (i > 0) card.Dividers.Add(row * i);
+                Label t = Ui.Text(L.T(keys[i]), Fonts.Strong(14f * sc), p.Text, p.Surface);
+                t.Location = new Point(D(20), row * i + (row - t.PreferredHeight) / 2);
+                toggles[i].Location = new Point(cw - D(20) - toggles[i].Width, row * i + (row - toggles[i].Height) / 2);
+                card.Controls.Add(t);
+                card.Controls.Add(toggles[i]);
+            }
+            Controls.Add(card);
+
+            go = new PillButton(sc, L.T("wContinue"), true, delegate { Confirm(); }, 44);
+            go.Location = new Point(pad + cw - go.Width, card.Bottom + D(24));
+            Controls.Add(go);
+            Label version = Ui.Text(L.F("versionLabel", Program.Version), Fonts.Body(13f * sc), p.Muted, p.Bg);
+            version.Location = new Point(pad + D(2), go.Top + (go.Height - version.PreferredHeight) / 2);
+            Controls.Add(version);
+            ClientSize = new Size(w, go.Bottom + D(26));
+            ActiveControl = go;
+        }
+
+        private void Pick(bool inst)
+        {
+            install = inst;
+            installRow.Selected = inst;
+            hereRow.Selected = !inst;
+            installRow.Sync();
+            hereRow.Sync();
+            change.Enabled = inst;
+            change.Invalidate();
+            pathLabel.ForeColor = inst ? Theme.P.Text : Theme.P.Faint;
+            string text = L.T(inst ? "wContinue" : "wStart");
+            if (go.Text != text)
+            {
+                int right = go.Right;
+                Control parent = go.Parent;
+                PillButton n = new PillButton(sc, text, true, delegate { Confirm(); }, 44);
+                n.Location = new Point(right - n.Width, go.Top);
+                parent.Controls.Remove(go);
+                go.Dispose();
+                go = n;
+                parent.Controls.Add(go);
+                ActiveControl = go;
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Pick(true);
+            Activate();
+        }
+
+        private void ChangeTarget()
+        {
+            using (FolderBrowserDialog d = new FolderBrowserDialog())
+            {
+                d.Description = L.T("pickInstall");
+                d.SelectedPath = Directory.Exists(Path.GetDirectoryName(target)) ? Path.GetDirectoryName(target) : "";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                target = Path.GetFileName(d.SelectedPath).Equals("Twinphone", StringComparison.OrdinalIgnoreCase) ? d.SelectedPath : Path.Combine(d.SelectedPath, "Twinphone");
+                pathLabel.Text = target;
+                Pick(true);
+            }
+        }
+
+        private void SetBusy(bool on)
+        {
+            busy = on;
+            foreach (Control c in Controls) c.Enabled = !on;
+            if (!on) return;
+            int right = go.Right;
+            Controls.Remove(go);
+            go.Dispose();
+            go = new PillButton(sc, L.T("wBusy"), true, delegate { }, 44);
+            go.Location = new Point(right - go.Width, card.Bottom + D(24));
+            go.Enabled = false;
+            Controls.Add(go);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+            base.OnFormClosing(e);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            return busy || base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void Confirm()
+        {
+            string problem = install ? Install.Problem(target) : null;
+            if (problem != null) { Dialogs.Info(this, L.T("installTitle"), problem); return; }
+            cfg.StartWithWindows = startup.Checked;
+            cfg.Welcomed = true;
+            cfg.Save();
+            bool d = desktop.Checked, m = startMenu.Checked;
+            SetBusy(true);
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                Exception error = null;
+                try
+                {
+                    if (install)
+                    {
+                        if (prepare != null) { Prepared = true; prepare(); }
+                        string script = Install.CopyTo(target);
+                        Install.Register(target, script);
+                        Install.Shortcuts(d, m, script, target);
+                        InstalledScript = Same(script, Program.Script) ? null : script;
+                    }
+                    else Install.Shortcuts(d, m, Program.Script, Program.AppRoot);
+                    Install.MarkAsked();
+                }
+                catch (Exception ex) { error = ex; }
+                BeginInvoke((Action)delegate { Done(error); });
+            });
+            t.SetApartmentState(System.Threading.ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void Done(Exception error)
+        {
+            busy = false;
+            if (error != null)
+            {
+                Log.Error("Install: " + error);
+                Dialogs.Info(this, L.T("installTitle"), L.F("wError", error.Message));
+                if (!Prepared) { SetBusy(false); Pick(install); return; }
+            }
+            DialogResult = error == null ? DialogResult.OK : DialogResult.Abort;
+            Close();
+        }
+
+        private static bool Same(string a, string b)
+        {
+            try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+
+    }
+
+    internal sealed class OptionRow : Painted
+    {
+        private readonly string title, text;
+        public bool Selected;
+
+        public OptionRow(float sc, string title, string text, bool selected) : base(sc)
+        {
+            this.title = title;
+            this.text = text;
+            Selected = selected;
+            SetStyle(ControlStyles.Selectable, false);
+            Sync();
+        }
+
+        public Color Fill { get { Palette p = Theme.P; return Selected ? p.OrangeSoft : (Hover ? p.HoverFill : p.Surface); } }
+
+        public void Sync()
+        {
+            Color f = Fill;
+            BackColor = f;
+            foreach (Control c in Controls) if (c is Label) c.BackColor = f;
+            Invalidate(true);
+        }
+
+        protected override void OnControlAdded(ControlEventArgs e)
+        {
+            base.OnControlAdded(e);
+            e.Control.MouseEnter += delegate { Sync(); };
+            e.Control.MouseLeave += delegate { Sync(); };
+            if (e.Control is Label) e.Control.BackColor = Fill;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Sync(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Hover = IsHandleCreated && ClientRectangle.Contains(PointToClient(Cursor.Position)); Sync(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (System.Drawing.Drawing2D.GraphicsPath path = Icons.Rounded(r, 14 * Sc))
+            using (SolidBrush br = new SolidBrush(Fill))
+            using (Pen pen = new Pen(Selected ? p.Orange : p.Border, Selected ? 1.6f * Sc : Math.Max(1f, Sc)))
+            {
+                g.FillPath(br, path);
+                g.DrawPath(pen, path);
+            }
+            RectangleF dot = new RectangleF(D(18), D(17), D(20), D(20));
+            using (Pen pen = new Pen(Selected ? p.Orange : p.Faint, 1.8f * Sc)) g.DrawEllipse(pen, dot);
+            if (Selected) using (SolidBrush br = new SolidBrush(p.Orange)) g.FillEllipse(br, RectangleF.Inflate(dot, -D(5), -D(5)));
+            TextRenderer.DrawText(g, title, Fonts.Strong(15f * Sc), new Rectangle(D(50), D(14), Width - D(64), D(24)), p.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, text, Fonts.Body(13f * Sc), new Rectangle(D(50), D(40), Width - D(64), D(22)), p.Muted,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
     }
 }
@@ -2544,6 +3408,31 @@ namespace Twinphone
             { "tabHome", new[] { "Home", "Accueil" } },
             { "tabSettings", new[] { "Settings", "Paramètres" } },
             { "tabAbout", new[] { "About", "À propos" } },
+            { "wTitle", new[] { "Welcome to Twinphone", "Bienvenue dans Twinphone" } },
+            { "wSub", new[] { "Your Android phone, running on this PC.", "Votre téléphone Android, sur ce PC." } },
+            { "wInstall", new[] { "Install on this PC", "Installer sur ce PC" } },
+            { "wInstallText", new[] { "Recommended. Adds Twinphone to the Start menu and to Apps.", "Recommandé. Ajoute Twinphone au menu Démarrer et aux Applications." } },
+            { "wInstallMove", new[] { "Your virtual phones move there with it.", "Vos téléphones virtuels y sont déplacés aussi." } },
+            { "wHere", new[] { "Run from this folder", "Lancer depuis ce dossier" } },
+            { "wHereText", new[] { "Nothing is copied. You can install later in Settings.", "Rien n'est copié. Vous pourrez installer plus tard dans les paramètres." } },
+            { "wDesktop", new[] { "Shortcut on the desktop", "Raccourci sur le bureau" } },
+            { "wStartMenu", new[] { "Shortcut in the Start menu", "Raccourci dans le menu Démarrer" } },
+            { "wContinue", new[] { "Install and start", "Installer et démarrer" } },
+            { "wStart", new[] { "Start Twinphone", "Démarrer Twinphone" } },
+            { "wBusy", new[] { "Installing...", "Installation..." } },
+            { "wError", new[] { "Twinphone could not be installed: {0}", "Twinphone n'a pas pu être installé : {0}" } },
+            { "wDrive", new[] { "Your virtual phones are on {0}. Choose a folder on the same drive so they can move with Twinphone.", "Vos téléphones virtuels sont sur {0}. Choisissez un dossier sur le même disque pour les déplacer avec Twinphone." } },
+            { "wTaken", new[] { "This folder already has virtual phones from another Twinphone. Choose another folder.", "Ce dossier contient déjà les téléphones virtuels d'un autre Twinphone. Choisissez un autre dossier." } },
+            { "wInside", new[] { "Choose a folder outside the data folder of Twinphone.", "Choisissez un dossier hors du dossier de données de Twinphone." } },
+            { "pickInstall", new[] { "Where should Twinphone be installed?", "Où installer Twinphone ?" } },
+            { "change", new[] { "Change", "Changer" } },
+            { "installTitle", new[] { "Install on this PC", "Installer sur ce PC" } },
+            { "installHint", new[] { "Runs from this folder for now", "Lancé depuis ce dossier pour l'instant" } },
+            { "uninstallTitle", new[] { "Uninstall Twinphone", "Désinstaller Twinphone" } },
+            { "uninstallHint", new[] { "Also deletes your virtual phones", "Supprime aussi vos téléphones virtuels" } },
+            { "uninstall", new[] { "Uninstall", "Désinstaller" } },
+            { "uninstallAsk", new[] { "Remove Twinphone from this PC? Your virtual phones, with their apps and data, are deleted too.", "Retirer Twinphone de ce PC ? Vos téléphones virtuels, avec leurs applis et données, sont aussi supprimés." } },
+            { "uninstallDone", new[] { "Twinphone was removed.", "Twinphone a été retiré." } },
             { "stSetup", new[] { "Let's set up Twinphone", "Installons Twinphone" } },
             { "hintSetup", new[] { "Install the Android emulator below to create your virtual phone.", "Installez l'émulateur Android ci-dessous pour créer votre téléphone virtuel." } },
             { "stEmpty", new[] { "Create your virtual phone", "Créez votre téléphone virtuel" } },
@@ -2623,15 +3512,6 @@ namespace Twinphone
             { "menuStop", new[] { "Stop {0}", "Arrêter {0}" } },
             { "balloonPaired", new[] { "{0} is now paired.", "{0} est maintenant appairé." } },
             { "stateChecking", new[] { "Checking", "Vérification" } },
-            { "wReady", new[] { "Your Android phone, running on this PC.", "Votre téléphone Android, sur ce PC." } },
-            { "wRunning", new[] { "Already running, next to the clock.", "Déjà ouvert, à côté de l'horloge." } },
-            { "wDesktop", new[] { "Shortcut on the desktop", "Raccourci sur le bureau" } },
-            { "wStartMenu", new[] { "Shortcut in the Start menu", "Raccourci dans le menu Démarrer" } },
-            { "wHint", new[] { "Open Twinphone.cmd again to change this.", "Rouvrez Twinphone.cmd pour changer ces choix." } },
-            { "wLaunch", new[] { "Launch Twinphone", "Lancer Twinphone" } },
-            { "wSave", new[] { "Save only", "Enregistrer" } },
-            { "wStop", new[] { "Stop", "Arrêter" } },
-            { "wError", new[] { "The shortcuts could not be updated: {0}", "Les raccourcis n'ont pas pu être modifiés : {0}" } },
             { "quitting", new[] { "Turning off the virtual phones", "Extinction des téléphones virtuels" } },
         };
 
@@ -3176,8 +4056,8 @@ namespace Twinphone
         {
             int pad = D(24), cw = content.Width - 2 * pad, row = D(56);
             Card card = new Card(sc);
-            card.Bounds = new Rectangle(pad, pad, cw, row * 7);
-            for (int i = 1; i < 7; i++) card.Dividers.Add(row * i);
+            card.Bounds = new Rectangle(pad, pad, cw, row * 8);
+            for (int i = 1; i < 8; i++) card.Dividers.Add(row * i);
 
             Segmented lang = new Segmented(sc, new[] { "English", "Français" }, app.Cfg.Language == "fr" ? 1 : 0);
             lang.Changed += delegate { string v = lang.SelectedIndex == 1 ? "fr" : "en"; BeginInvoke((Action)delegate { app.SetLanguage(v); }); };
@@ -3201,6 +4081,10 @@ namespace Twinphone
                 t.Changed += delegate { app.SetFlag(f, t.Checked); };
                 AddRow(card, row * (3 + i), row, L.T(f), null, t);
             }
+            if (Install.IsInstalledCopy)
+                AddRow(card, row * 7, row, L.T("uninstallTitle"), L.T("uninstallHint"), new PillButton(sc, L.T("uninstall"), false, delegate { Uninstall(); }, 34));
+            else
+                AddRow(card, row * 7, row, L.T("installTitle"), L.T("installHint"), new PillButton(sc, L.T("install"), true, delegate { InstallNow(); }, 34));
             content.Controls.Add(card);
 
             int x = pad;
@@ -3217,6 +4101,36 @@ namespace Twinphone
             fw.Location = new Point(forget.Right + D(10), logs.Top);
             if (fw.Right > pad + cw) fw.Location = new Point(pad, logs.Bottom + D(10));
             content.Controls.Add(fw);
+        }
+
+        private void Uninstall()
+        {
+            if (!Dialogs.Confirm(this, L.T("uninstallTitle"), L.T("uninstallAsk"), L.T("uninstall"), true)) return;
+            app.Cfg.StopOnQuit = true;
+            Install.Uninstall();
+            Dialogs.Info(this, L.T("uninstallTitle"), L.T("uninstallDone"));
+            app.ExitApp();
+        }
+
+        private void InstallNow()
+        {
+            string installed;
+            bool stopped;
+            DialogResult r;
+            using (WelcomeForm w = new WelcomeForm(app.Cfg, app.StopEverything))
+            {
+                w.StartPosition = FormStartPosition.CenterParent;
+                r = w.ShowDialog(this);
+                installed = w.InstalledScript;
+                stopped = w.Prepared;
+            }
+            if (installed == null && !stopped)
+            {
+                if (r == DialogResult.OK) { app.SetStartup(app.Cfg.StartWithWindows); Rebuild(); }
+                return;
+            }
+            Install.Launch(installed ?? Program.Script);
+            app.ExitApp();
         }
 
         private void BuildAbout()
@@ -3385,17 +4299,19 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Twinphone")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace Twinphone
 {
     public static class Program
     {
-        private const string Id = "Local\\Twinphone-6c1f2e88";
+        private static string Id { get { return Test ? "Local\\Twinphone-test" : "Local\\Twinphone-6c1f2e88"; } }
         public const string ServerVersion = "5.0.1";
         internal static string Script;
         internal static string Root;
         internal static string AppDir;
+        internal static string AppRoot { get { return Path.GetDirectoryName(AppDir); } }
+        internal static bool Test { get { return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TWINPHONE_HOME")); } }
         internal static readonly bool Demo = Environment.GetEnvironmentVariable("TWINPHONE_DEMO") == "1";
 
         internal static readonly bool PhoneKeyboard = Environment.GetEnvironmentVariable("TWINPHONE_PHONEKEYS") == "1";
@@ -3410,13 +4326,12 @@ namespace Twinphone
 
         internal static string LauncherExe { get { return Path.Combine(Environment.SystemDirectory, "conhost.exe"); } }
 
-        internal static string LauncherArgs
+        internal static string LauncherArgs { get { return ArgsFor(Script); } }
+
+        internal static string ArgsFor(string script)
         {
-            get
-            {
-                return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
-                       "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Script + "\"";
-            }
+            return "--headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
+                       "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"";
         }
 
         internal static string LaunchCommand { get { return "\"" + LauncherExe + "\" " + LauncherArgs; } }
@@ -3433,6 +4348,8 @@ namespace Twinphone
             if (a.Contains("--exit")) { Signal(Id + "-exit"); return 0; }
             int render = a.IndexOf("--render-ui");
             if (render >= 0 && render + 1 < a.Count) { DevTools.Render(a[render + 1]); return 0; }
+            int assets = a.IndexOf("--write-assets");
+            if (assets >= 0 && assets + 1 < a.Count) { Install.WriteAssets(a[assets + 1]); return 0; }
             int serve = a.IndexOf("--servetest");
             if (serve >= 0) Environment.Exit(DevTools.ServeTest(15));
             int test = a.IndexOf("--selftest");
@@ -3445,11 +4362,32 @@ namespace Twinphone
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Error("Unhandled: " + e.Exception); };
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Log.Error("Fatal: " + e.ExceptionObject); };
 
-            if (a.Contains("--welcome"))
+            if (a.Contains("--uninstall"))
             {
-                WelcomeChoice choice = WelcomeForm.Ask(IsRunning());
-                if (choice == WelcomeChoice.None) return 0;
-                if (choice == WelcomeChoice.Stop) { Signal(Id + "-exit"); return 0; }
+                Prepare();
+                if (!Dialogs.Confirm(null, L.T("uninstallTitle"), L.T("uninstallAsk"), L.T("uninstall"), true)) return 0;
+                Signal(Id + "-exit");
+                WaitGone(60000);
+                Install.Uninstall();
+                Dialogs.Info(null, L.T("uninstallTitle"), L.T("uninstallDone"));
+                return 0;
+            }
+
+            if (a.Contains("--wait")) WaitGone(60000);
+
+            if (!autostart && !IsRunning())
+            {
+                Settings cfg = Prepare();
+                if (Install.NeedsWelcome(cfg))
+                {
+                    string installed;
+                    if (WelcomeForm.Ask(cfg, out installed) != DialogResult.OK) return 0;
+                    if (installed != null)
+                    {
+                        Install.Launch(installed);
+                        return 0;
+                    }
+                }
             }
 
             bool created;
@@ -3487,6 +4425,20 @@ namespace Twinphone
             return 0;
         }
 
+        private static Settings Prepare()
+        {
+            Settings cfg = Settings.Load();
+            L.Lang = cfg.Language;
+            Theme.Apply(cfg.Theme);
+            return cfg;
+        }
+
+        private static void WaitGone(int ms)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (IsRunning() && sw.ElapsedMilliseconds < ms) Thread.Sleep(150);
+        }
+
         private static bool IsRunning()
         {
             try { using (Mutex.OpenExisting(Id)) return true; }
@@ -3507,7 +4459,7 @@ namespace Twinphone
     internal static class Startup
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string Name = "Twinphone";
+        private static string Name { get { return Program.Test ? "Twinphone-Test" : "Twinphone"; } }
 
         public static void Set(bool on)
         {
@@ -3557,6 +4509,21 @@ namespace Twinphone
                 }
             }
             catch { return false; }
+        }
+
+        public static void Remove()
+        {
+            if (!Ready()) return;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("netsh.exe", "advfirewall firewall delete rule name=" + Rule);
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process p = Process.Start(psi)) p.WaitForExit(30000);
+                Log.Info("Firewall rule removed");
+            }
+            catch (Exception ex) { Log.Warn("Firewall rule: " + ex.Message); }
         }
 
         public static void Allow(int port)
@@ -4223,6 +5190,8 @@ namespace Twinphone
 
             if (Cfg.StartWithWindows != Startup.IsSet()) Startup.Set(Cfg.StartWithWindows);
             SystemEvents.UserPreferenceChanged += OnUserPreference;
+            Install.FixPaths(Sdk.AvdHome);
+            Install.RefreshShortcuts();
             Br.Begin();
             Dm.Begin();
             ThreadPool.QueueUserWorkItem(delegate { FirewallReady = Firewall.Ready(); Notify(); });
@@ -4500,6 +5469,12 @@ namespace Twinphone
             });
         }
 
+        public void StopEverything()
+        {
+            Br.End();
+            Dm.Shutdown(true);
+        }
+
         public void ExitApp()
         {
             if (exiting) return;
@@ -4558,315 +5533,6 @@ namespace Twinphone
         public override Color ImageMarginGradientEnd { get { return P.Surface; } }
         public override Color SeparatorDark { get { return P.Border; } }
         public override Color SeparatorLight { get { return P.Surface; } }
-    }
-}
-'@,
-@'
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
-using System.IO;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Windows.Forms;
-
-namespace Twinphone
-{
-    internal enum WelcomeChoice { None, Launch, Open, Stop }
-
-    internal sealed class WelcomeForm : Form
-    {
-        private const int W = 520;
-        private readonly bool running;
-        private readonly float sc;
-        private readonly Settings cfg;
-        private readonly Timer fade = new Timer();
-        private Toggle desktop, startMenu, startup;
-        private Bitmap logo;
-        private bool leaving;
-
-        public WelcomeChoice Choice { get; private set; }
-
-        public static WelcomeChoice Ask(bool running)
-        {
-            using (WelcomeForm f = new WelcomeForm(running, Settings.Load()))
-            {
-                f.Opacity = 0;
-                Application.Run(f);
-                return f.Choice;
-            }
-        }
-
-        public WelcomeForm(bool running, Settings cfg)
-        {
-            this.running = running;
-            this.cfg = cfg;
-            L.Lang = cfg.Language;
-            Theme.Apply(cfg.Theme);
-            MonitorInfo m = Monitors.AtCursor();
-            sc = m == null ? 1f : m.Dpi / 96f;
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;
-            DoubleBuffered = true;
-            KeyPreview = true;
-            Text = "Twinphone";
-            Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
-            BackColor = Theme.P.Bg;
-            ClientSize = new Size(D(W), D(400));
-            Build();
-            if (m != null) Location = new Point(m.Work.Left + (m.Work.Width - Width) / 2, m.Work.Top + (m.Work.Height - Height) / 2);
-            fade.Interval = 15;
-            fade.Tick += OnFade;
-            MouseDown += Drag;
-        }
-
-        private int D(float v) { return (int)Math.Round(v * sc); }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000;
-                return cp;
-            }
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            try
-            {
-                int round = 2;
-                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-                Color c = Theme.P.Border;
-                int colorRef = c.R | (c.G << 8) | (c.B << 16);
-                Native.DwmSetWindowAttribute(Handle, 34, ref colorRef, 4);
-            }
-            catch { }
-        }
-
-        private void Build()
-        {
-            Palette p = Theme.P;
-            int pad = D(28), cw = ClientSize.Width - 2 * pad;
-            logo = Icons.App(D(56), Mark.Ready);
-            ImageBox icon = new ImageBox(sc, logo);
-            icon.Location = new Point(pad, D(30));
-            icon.MouseDown += Drag;
-            Controls.Add(icon);
-
-            CloseButton close = new CloseButton(sc);
-            close.Location = new Point(ClientSize.Width - D(15) - close.Width, D(15));
-            close.Click += delegate { Finish(WelcomeChoice.None); };
-            Controls.Add(close);
-
-            int tx = icon.Right + D(16);
-            Label title = Ui.Text("Twinphone", Fonts.Head(24f * sc), p.Text, p.Bg);
-            Label sub = Ui.Text(L.T(running ? "wRunning" : "wReady"), Fonts.Body(13.5f * sc), p.Muted, p.Bg);
-            sub.MaximumSize = new Size(ClientSize.Width - tx - pad, 0);
-            int block = title.PreferredHeight + D(2) + sub.PreferredHeight;
-            title.Location = new Point(tx, icon.Top + (icon.Height - block) / 2);
-            sub.Location = new Point(tx + D(1), title.Top + title.PreferredHeight + D(2));
-            title.MouseDown += Drag;
-            Controls.Add(title);
-            Controls.Add(sub);
-
-            bool hasDesktop = File.Exists(Shortcuts.DesktopPath), hasMenu = File.Exists(Shortcuts.StartMenuPath);
-            bool first = !hasDesktop && !hasMenu && !cfg.Welcomed;
-            desktop = new Toggle(sc, first || hasDesktop);
-            startMenu = new Toggle(sc, first || hasMenu);
-            startup = new Toggle(sc, Startup.IsSet());
-            List<KeyValuePair<string, Toggle>> rows = new List<KeyValuePair<string, Toggle>>();
-            rows.Add(new KeyValuePair<string, Toggle>("wDesktop", desktop));
-            rows.Add(new KeyValuePair<string, Toggle>("wStartMenu", startMenu));
-            if (!running) rows.Add(new KeyValuePair<string, Toggle>("startup", startup));
-
-            int row = D(58);
-            Card card = new Card(sc);
-            card.Bounds = new Rectangle(pad, icon.Bottom + D(26), cw, row * rows.Count);
-            for (int i = 0; i < rows.Count; i++)
-            {
-                if (i > 0) card.Dividers.Add(row * i);
-                Label t = Ui.Text(L.T(rows[i].Key), Fonts.Strong(14.5f * sc), p.Text, p.Surface);
-                t.Location = new Point(D(20), row * i + (row - t.PreferredHeight) / 2);
-                Toggle g = rows[i].Value;
-                g.Location = new Point(cw - D(20) - g.Width, row * i + (row - g.Height) / 2);
-                card.Controls.Add(t);
-                card.Controls.Add(g);
-            }
-            Controls.Add(card);
-
-            Label hint = Ui.Text(L.T("wHint"), Fonts.Body(13f * sc), p.Muted, p.Bg);
-            hint.MaximumSize = new Size(cw, 0);
-            hint.Location = new Point(pad + D(2), card.Bottom + D(14));
-            Controls.Add(hint);
-
-            PillButton main = new PillButton(sc, L.T(running ? "menuOpen" : "wLaunch"), true, delegate
-            {
-                Save();
-                Finish(running ? WelcomeChoice.Open : WelcomeChoice.Launch);
-            });
-            PillButton other = new PillButton(sc, L.T(running ? "wStop" : "wSave"), false, delegate
-            {
-                Save();
-                Finish(running ? WelcomeChoice.Stop : WelcomeChoice.None);
-            });
-            main.Location = new Point(pad + cw - main.Width, hint.Top + hint.PreferredHeight + D(24));
-            other.Location = new Point(main.Left - D(10) - other.Width, main.Top);
-            Label version = Ui.Text(L.F("versionLabel", Program.Version), Fonts.Body(13f * sc), p.Muted, p.Bg);
-            version.Location = new Point(pad + D(2), main.Top + (main.Height - version.PreferredHeight) / 2);
-            Controls.Add(version);
-            Controls.Add(main);
-            Controls.Add(other);
-            ClientSize = new Size(ClientSize.Width, main.Bottom + D(26));
-            ActiveControl = main;
-        }
-
-        private void Save()
-        {
-            try { Shortcuts.Apply(startMenu.Checked, desktop.Checked); }
-            catch (Exception ex)
-            {
-                Log.Error("Shortcuts: " + ex.Message);
-                MessageBox.Show(this, L.F("wError", ex.Message), "Twinphone", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            if (running) return;
-            cfg.Welcomed = true;
-            cfg.StartWithWindows = startup.Checked;
-            cfg.Save();
-            if (startup.Checked != Startup.IsSet()) Startup.Set(startup.Checked);
-        }
-
-        private void Finish(WelcomeChoice c)
-        {
-            if (leaving) return;
-            Choice = c;
-            leaving = true;
-            fade.Start();
-        }
-
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-        {
-            if (keyData == Keys.Escape) { Finish(WelcomeChoice.None); return true; }
-            return base.ProcessCmdKey(ref msg, keyData);
-        }
-
-        protected override void OnShown(EventArgs e)
-        {
-            base.OnShown(e);
-            Activate();
-            fade.Start();
-        }
-
-        private void OnFade(object sender, EventArgs e)
-        {
-            if (leaving)
-            {
-                if (Opacity <= 0.15) { fade.Stop(); Close(); }
-                else Opacity -= 0.15;
-            }
-            else if (Opacity >= 0.85) { Opacity = 1; fade.Stop(); }
-            else Opacity += 0.15;
-        }
-
-        private void Drag(object sender, MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.Left) return;
-            Native.ReleaseCapture();
-            Native.SendMessage(Handle, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), IntPtr.Zero);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) fade.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-
-    internal static class Shortcuts
-    {
-        private static string Folder(Environment.SpecialFolder f, string test)
-        {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TWINPHONE_HOME"))) return Environment.GetFolderPath(f);
-            string dir = Path.Combine(Program.DataDir, test);
-            Directory.CreateDirectory(dir);
-            return dir;
-        }
-
-        public static string IconPath { get { return Path.Combine(Program.DataDir, "Twinphone.ico"); } }
-        public static string StartMenuPath { get { return Path.Combine(Folder(Environment.SpecialFolder.Programs, "test-menu"), "Twinphone.lnk"); } }
-        public static string DesktopPath { get { return Path.Combine(Folder(Environment.SpecialFolder.DesktopDirectory, "test-desktop"), "Twinphone.lnk"); } }
-
-        public static void Apply(bool startMenu, bool desktop)
-        {
-            if (startMenu || desktop) WriteIcon(IconPath);
-            Set(StartMenuPath, startMenu);
-            Set(DesktopPath, desktop);
-        }
-
-        private static void Set(string lnk, bool on)
-        {
-            if (on) { Create(lnk); Log.Info("Shortcut saved: " + lnk); }
-            else if (File.Exists(lnk)) { File.Delete(lnk); Log.Info("Shortcut removed: " + lnk); }
-        }
-
-        private static void Create(string lnk)
-        {
-            Type t = Type.GetTypeFromProgID("WScript.Shell");
-            object shell = Activator.CreateInstance(t);
-            try
-            {
-                object s = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
-                string[,] values =
-                {
-                    { "TargetPath", Program.LauncherExe }, { "Arguments", Program.LauncherArgs },
-                    { "WorkingDirectory", Program.AppDir }, { "Description", "Twinphone" }, { "IconLocation", IconPath + ",0" }
-                };
-                for (int i = 0; i < values.GetLength(0); i++)
-                    s.GetType().InvokeMember(values[i, 0], BindingFlags.SetProperty, null, s, new object[] { values[i, 1] });
-                s.GetType().InvokeMember("WindowStyle", BindingFlags.SetProperty, null, s, new object[] { 7 });
-                s.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, s, null);
-                Marshal.FinalReleaseComObject(s);
-            }
-            finally { Marshal.FinalReleaseComObject(shell); }
-        }
-
-        private static void WriteIcon(string path)
-        {
-            int[] sizes = { 16, 20, 24, 32, 48, 64, 256 };
-            List<byte[]> images = new List<byte[]>();
-            foreach (int size in sizes)
-                using (Bitmap b = Icons.App(size, Mark.Ready))
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    b.Save(ms, ImageFormat.Png);
-                    images.Add(ms.ToArray());
-                }
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            using (BinaryWriter w = new BinaryWriter(File.Create(path)))
-            {
-                w.Write((short)0);
-                w.Write((short)1);
-                w.Write((short)sizes.Length);
-                int offset = 6 + 16 * sizes.Length;
-                for (int i = 0; i < sizes.Length; i++)
-                {
-                    byte dim = (byte)(sizes[i] == 256 ? 0 : sizes[i]);
-                    w.Write(dim);
-                    w.Write(dim);
-                    w.Write((short)0);
-                    w.Write((short)1);
-                    w.Write((short)32);
-                    w.Write(images[i].Length);
-                    w.Write(offset);
-                    offset += images[i].Length;
-                }
-                foreach (byte[] img in images) w.Write(img);
-            }
-        }
     }
 }
 '@,
@@ -5026,7 +5692,7 @@ try {
     $cp.GenerateInMemory = $true
     $cp.GenerateExecutable = $false
     $cp.CompilerOptions = '/optimize+'
-    foreach ($r in 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') {
+    foreach ($r in 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.Management.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') {
         [void]$cp.ReferencedAssemblies.Add($r)
     }
     $result = $provider.CompileAssemblyFromSource($cp, [string[]]$sources)

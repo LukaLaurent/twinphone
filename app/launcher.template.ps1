@@ -12,7 +12,7 @@ try {
     $cp.GenerateInMemory = $true
     $cp.GenerateExecutable = $false
     $cp.CompilerOptions = '/optimize+'
-    foreach ($r in 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') {
+    foreach ($r in 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.Management.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll') {
         [void]$cp.ReferencedAssemblies.Add($r)
     }
     $result = $provider.CompileAssemblyFromSource($cp, [string[]]$sources)

@@ -524,8 +524,8 @@ namespace Twinphone
         {
             int pad = D(24), cw = content.Width - 2 * pad, row = D(56);
             Card card = new Card(sc);
-            card.Bounds = new Rectangle(pad, pad, cw, row * 7);
-            for (int i = 1; i < 7; i++) card.Dividers.Add(row * i);
+            card.Bounds = new Rectangle(pad, pad, cw, row * 8);
+            for (int i = 1; i < 8; i++) card.Dividers.Add(row * i);
 
             Segmented lang = new Segmented(sc, new[] { "English", "Français" }, app.Cfg.Language == "fr" ? 1 : 0);
             lang.Changed += delegate { string v = lang.SelectedIndex == 1 ? "fr" : "en"; BeginInvoke((Action)delegate { app.SetLanguage(v); }); };
@@ -549,6 +549,10 @@ namespace Twinphone
                 t.Changed += delegate { app.SetFlag(f, t.Checked); };
                 AddRow(card, row * (3 + i), row, L.T(f), null, t);
             }
+            if (Install.IsInstalledCopy)
+                AddRow(card, row * 7, row, L.T("uninstallTitle"), L.T("uninstallHint"), new PillButton(sc, L.T("uninstall"), false, delegate { Uninstall(); }, 34));
+            else
+                AddRow(card, row * 7, row, L.T("installTitle"), L.T("installHint"), new PillButton(sc, L.T("install"), true, delegate { InstallNow(); }, 34));
             content.Controls.Add(card);
 
             int x = pad;
@@ -565,6 +569,36 @@ namespace Twinphone
             fw.Location = new Point(forget.Right + D(10), logs.Top);
             if (fw.Right > pad + cw) fw.Location = new Point(pad, logs.Bottom + D(10));
             content.Controls.Add(fw);
+        }
+
+        private void Uninstall()
+        {
+            if (!Dialogs.Confirm(this, L.T("uninstallTitle"), L.T("uninstallAsk"), L.T("uninstall"), true)) return;
+            app.Cfg.StopOnQuit = true;
+            Install.Uninstall();
+            Dialogs.Info(this, L.T("uninstallTitle"), L.T("uninstallDone"));
+            app.ExitApp();
+        }
+
+        private void InstallNow()
+        {
+            string installed;
+            bool stopped;
+            DialogResult r;
+            using (WelcomeForm w = new WelcomeForm(app.Cfg, app.StopEverything))
+            {
+                w.StartPosition = FormStartPosition.CenterParent;
+                r = w.ShowDialog(this);
+                installed = w.InstalledScript;
+                stopped = w.Prepared;
+            }
+            if (installed == null && !stopped)
+            {
+                if (r == DialogResult.OK) { app.SetStartup(app.Cfg.StartWithWindows); Rebuild(); }
+                return;
+            }
+            Install.Launch(installed ?? Program.Script);
+            app.ExitApp();
         }
 
         private void BuildAbout()
