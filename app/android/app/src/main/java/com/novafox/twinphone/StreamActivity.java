@@ -356,7 +356,9 @@ public class StreamActivity extends Activity implements Video.Host, Control.Host
         active = true;
         new Thread(() -> {
             try {
-                Link l = Link.connect(host, port);
+                JSONObject pc = prefs.pc(pcId);
+                Link l = pc == null ? Link.connect(host, port) : Link.reach(pc, prefs);
+                if (pc != null) port = pc.optInt("port", port);
                 l.send(new JSONObject().put("t", "hello").put("token", token).put("name", phoneName()).put("v", 1));
                 JSONObject w = l.read();
                 if (!"welcome".equals(w.optString("t"))) {

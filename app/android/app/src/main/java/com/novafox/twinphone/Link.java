@@ -53,6 +53,28 @@ final class Link {
         return new Link(s);
     }
 
+    static Link reach(JSONObject pc, Prefs prefs) throws IOException {
+        String host = pc.optString("host");
+        int port = pc.optInt("port", DEFAULT_PORT);
+        try {
+            return connect(host, port);
+        } catch (IOException e) {
+            for (JSONObject o : discover(DEFAULT_PORT, 2000)) {
+                int now = o.optInt("port", port);
+                if (!o.optString("id").equals(pc.optString("id")) || !o.optString("host").equals(host) || now == port) continue;
+                Link l = connect(host, now);
+                try {
+                    pc.put("port", now);
+                } catch (Exception ignored) {
+                }
+                prefs.savePc(pc);
+                App.log("PC port is now " + now);
+                return l;
+            }
+            throw e;
+        }
+    }
+
     static Socket stream(String host, int port, String sid, String kind) throws IOException {
         Socket s = new Socket();
         s.setTcpNoDelay(true);

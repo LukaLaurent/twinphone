@@ -1,11 +1,11 @@
 const preview = !window.Native;
 const N = window.Native || {
-  load: () => JSON.stringify({ settings: JSON.parse(localStorage.getItem('tp-settings') || '{}'), pcs: JSON.parse(localStorage.getItem('tp-pcs') || '[]'), lastPc: '', lastDevice: '', version: '1.1.0', dark: matchMedia('(prefers-color-scheme: dark)').matches }),
+  load: () => JSON.stringify({ settings: JSON.parse(localStorage.getItem('tp-settings') || '{}'), pcs: JSON.parse(localStorage.getItem('tp-pcs') || '[]'), lastPc: '', lastDevice: '', version: '1.3.0', dark: matchMedia('(prefers-color-scheme: dark)').matches }),
   saveSettings: s => localStorage.setItem('tp-settings', s),
   scan() { setTimeout(() => onEvent({ t: 'found', list: [{ id: 'demo', name: 'DESKTOP', host: '192.168.1.20', port: 27190 }] }), 900); },
   pair(host, port, code) { setTimeout(() => code === '123456' ? onEvent({ t: 'paired', pc: { id: 'demo', name: 'DESKTOP', host, port } }) : onEvent({ t: 'pairError', reason: 'code' }), 700); },
   openPc(id) { setTimeout(() => { onEvent({ t: 'pcState', pc: id, state: 'online' }); onEvent({ t: 'devices', pc: id, last: 'avd:Twinphone', list: [{ id: 'avd:Twinphone', name: 'Twinphone', detail: 'Android 16, Play Store', state: 'on', external: false }, { id: 'avd:Games', name: 'Games', detail: 'Android 15', state: 'off', external: false }, { id: 'adb:127.0.0.1:16384', name: 'MuMu Player SM-A546E', detail: 'Found on this PC', state: 'on', external: true }] }); }, 500); },
-  closePc() {}, power() {}, open() {}, forgetPc() {}, editPc() {}, copyLogs() {}
+  closePc() {}, power() {}, open() {}, forgetPc() {}, editPc() {}, copyLogs() {}, openSite() {}
 };
 
 const ICONS = {
@@ -36,22 +36,22 @@ const TEXT = {
     quality: 'Picture', saver: 'Saver', balanced: 'Balanced', best: 'Best', fps: 'Smoothness', size: 'Display size', small: 'Small', normal: 'Normal', large: 'Large',
     audio: 'Sound', rotate: 'Auto rotate', rotateSub: 'Follows how you hold this phone', volume: 'Volume buttons', volumeSub: 'Control the virtual phone volume', clipboard: 'Shared clipboard', clipboardSub: 'Copy on one phone, paste on the other',
     autoKeys: 'Automatic keyboard', autoKeysSub: 'Opens on its own in text fields on MuMu and similar', bubble: 'Floating button', bubbleSub: 'Keyboard, back, home and more over the virtual phone', pin: 'Lock me in', pinSub: 'Keeps your gestures inside the virtual phone', autoOpen: 'Open the last phone at launch', hint: 'Show the menu tip',
-    version: 'Version {v}', aboutText: 'Your virtual Android phone, running on your PC, in your pocket.', logs: 'Copy logs', created: 'NovaFox'
+    version: 'Version {v}', aboutText: 'Your virtual Android phone, running on your PC, in your pocket.', logs: 'Copy logs', novaSub: 'More apps and games on novafox.fr', pairOff: 'Pairing is off on this PC. Turn it on in Settings, Connection.'
   },
   fr: {
-    pcs: 'Vos PC', addPc: 'Ajouter un PC', noPc: 'Aucun PC', noPcText: 'Installez Twinphone sur votre PC, puis ajoutez-le ici pour ouvrir votre téléphone virtuel.',
+    pcs: 'Tes PC', addPc: 'Ajouter un PC', noPc: 'Aucun PC', noPcText: 'Installe Twinphone sur ton PC, puis ajoute-le ici pour ouvrir ton téléphone virtuel.',
     home: 'Accueil', settings: 'Paramètres', about: 'À propos', back: 'Retour',
-    addTitle: 'Ajouter un PC', step1: 'Ouvrez Twinphone sur votre PC.', step2: 'Connectez ce téléphone au même Wi-Fi.', step3: 'Choisissez votre PC ci-dessous et tapez son code.',
-    searching: 'Recherche des PC', found: 'Trouvés sur ce Wi-Fi', none: 'Aucun PC trouvé pour le moment.', rescan: 'Chercher encore', manual: 'Ou tapez son adresse', address: 'Adresse', addressHint: '192.168.1.20', next: 'Suivant',
-    codeTitle: "Code d'appairage", codeText: 'Tapez le code affiché sur {pc} dans Twinphone.', pair: 'Appairer', pairing: 'Appairage', wrongCode: "Ce code n'est pas bon. Vérifiez-le sur le PC.", unreachable: "Impossible de joindre ce PC. Vérifiez l'adresse et le Wi-Fi.",
-    connecting: 'Connexion', online: 'Connecté', offline: "Ce PC n'est pas joignable", offlineText: 'Vérifiez que Twinphone y est ouvert et que vous êtes sur le même réseau.', denied: 'Ce PC ne reconnaît plus ce téléphone', pairAgain: 'Appairer à nouveau', retry: 'Réessayer', changeAddress: "Changer l'adresse", save: 'Enregistrer',
-    phones: 'Téléphones virtuels', noPhones: 'Aucun téléphone virtuel sur ce PC. Créez-en un dans Twinphone sur le PC.', on: 'Allumé', off: 'Éteint', starting: 'Démarrage', stopping: 'Arrêt', busy: 'Préparation', inUse: 'Ouvert sur un téléphone', last: 'Dernier utilisé',
-    start: 'Démarrer', stop: 'Arrêter', forget: 'Oublier ce PC', sure: 'Touchez encore pour oublier',
+    addTitle: 'Ajouter un PC', step1: 'Ouvre Twinphone sur ton PC.', step2: 'Connecte ce téléphone au même Wi-Fi.', step3: 'Choisis ton PC ci-dessous et tape son code.',
+    searching: 'Recherche des PC', found: 'Trouvés sur ce Wi-Fi', none: 'Aucun PC trouvé pour le moment.', rescan: 'Chercher encore', manual: 'Ou tape son adresse', address: 'Adresse', addressHint: '192.168.1.20', next: 'Suivant',
+    codeTitle: "Code d'appairage", codeText: 'Tape le code affiché sur {pc} dans Twinphone.', pair: 'Appairer', pairing: 'Appairage', wrongCode: "Ce code n'est pas bon. Vérifie-le sur le PC.", unreachable: "Impossible de joindre ce PC. Vérifie l'adresse et le Wi-Fi.",
+    connecting: 'Connexion', online: 'Connecté', offline: "Ce PC n'est pas joignable", offlineText: 'Vérifie que Twinphone y est ouvert et que tu es sur le même réseau.', denied: 'Ce PC ne reconnaît plus ce téléphone', pairAgain: 'Appairer à nouveau', retry: 'Réessayer', changeAddress: "Changer l'adresse", save: 'Enregistrer',
+    phones: 'Téléphones virtuels', noPhones: 'Aucun téléphone virtuel sur ce PC. Crée-en un dans Twinphone sur le PC.', on: 'Allumé', off: 'Éteint', starting: 'Démarrage', stopping: 'Arrêt', busy: 'Préparation', inUse: 'Ouvert sur un téléphone', last: 'Dernier utilisé',
+    start: 'Démarrer', stop: 'Arrêter', forget: 'Oublier ce PC', sure: 'Touche encore pour oublier',
     language: 'Langue', theme: 'Thème', light: 'Clair', system: 'Système', dark: 'Sombre',
     quality: 'Image', saver: 'Économie', balanced: 'Équilibrée', best: 'Meilleure', fps: 'Fluidité', size: "Taille d'affichage", small: 'Petite', normal: 'Normale', large: 'Grande',
-    audio: 'Son', rotate: 'Rotation auto', rotateSub: 'Suit la façon dont vous tenez ce téléphone', volume: 'Boutons de volume', volumeSub: 'Règlent le volume du téléphone virtuel', clipboard: 'Presse-papiers partagé', clipboardSub: "Copiez sur un téléphone, collez sur l'autre",
-    autoKeys: 'Clavier automatique', autoKeysSub: "S'ouvre seul dans les champs de texte sur MuMu et similaires", bubble: 'Bouton flottant', bubbleSub: 'Clavier, retour, accueil et plus sur le téléphone virtuel', pin: 'Me garder dedans', pinSub: 'Garde vos gestes dans le téléphone virtuel', autoOpen: 'Ouvrir le dernier téléphone au lancement', hint: "Afficher l'astuce du menu",
-    version: 'Version {v}', aboutText: 'Votre téléphone Android virtuel, sur votre PC, dans votre poche.', logs: 'Copier les journaux', created: 'NovaFox'
+    audio: 'Son', rotate: 'Rotation auto', rotateSub: 'Suit la façon dont tu tiens ce téléphone', volume: 'Boutons de volume', volumeSub: 'Règlent le volume du téléphone virtuel', clipboard: 'Presse-papiers partagé', clipboardSub: "Copie sur un téléphone, colle sur l'autre",
+    autoKeys: 'Clavier automatique', autoKeysSub: "S'ouvre seul dans les champs de texte sur MuMu et similaires", bubble: 'Bouton flottant', bubbleSub: 'Clavier, retour, accueil et plus sur le téléphone virtuel', pin: 'Me garder dedans', pinSub: 'Garde tes gestes dans le téléphone virtuel', autoOpen: 'Ouvrir le dernier téléphone au lancement', hint: "Afficher l'astuce du menu",
+    version: 'Version {v}', aboutText: 'Ton téléphone Android virtuel, sur ton PC, dans ta poche.', logs: 'Copier les logs', novaSub: "Plus d'applis et de jeux sur novafox.fr", pairOff: "L'appairage est désactivé sur ce PC. Active-le dans Paramètres, Connexion."
   }
 };
 
@@ -149,9 +149,7 @@ function renderDrawer() {
   d.replaceChildren(
     el('div', { className: 'brand' }, el('img', { src: 'icon.svg', alt: '' }), el('b', {}, 'Twinphone')),
     ...[['home', 'home'], ['settings', 'settings'], ['about', 'info']].map(([v, ic]) =>
-      el('button', { className: 'nav' + (view === v ? ' on' : ''), onclick: () => go(v) }, icon(ic), t(v))),
-    el('div', { className: 'grow' }),
-    el('div', { className: 'sign' }, el('img', { src: 'nova.svg', alt: '' }), t('created'))
+      el('button', { className: 'nav' + (view === v ? ' on' : ''), onclick: () => go(v) }, icon(ic), t(v)))
   );
 }
 
@@ -193,7 +191,7 @@ function renderAdd(main) {
   for (const f of found) {
     const known = !!pcById(f.id);
     main.append(el('button', { className: 'item', onclick: () => {
-      if (known) { const pc = pcById(f.id); if (pc.host !== f.host) N.editPc(f.id, f.host, f.port || 27190); reloadPcs(); openPc(f.id); return; }
+      if (known) { const pc = pcById(f.id); if (pc.host !== f.host || (pc.port || 27190) !== (f.port || 27190)) N.editPc(f.id, f.host, f.port || 27190); reloadPcs(); openPc(f.id); return; }
       target = { host: f.host, port: f.port || 27190, name: f.name }; pairError = ''; go('code');
     } }, el('div', { className: 'glyph on' }, icon('pc')), el('div', { className: 'text' }, el('b', {}, f.name), el('small', {}, f.host))));
   }
@@ -334,8 +332,8 @@ function renderSettings(main) {
 function renderAbout(main) {
   main.append(el('div', { className: 'about' }, el('img', { src: 'icon.svg', alt: '' }), el('h2', {}, 'Twinphone'),
     el('p', { className: 'ver' }, t('version', { v: S.version })), el('p', {}, t('aboutText'))));
+  main.append(el('button', { className: 'item nova', onclick: () => N.openSite() }, el('img', { src: 'nova.svg', alt: '' }), el('div', { className: 'text' }, el('b', {}, 'NovaFox'), el('small', {}, t('novaSub')))));
   main.append(el('button', { className: 'btn', onclick: () => N.copyLogs() }, icon('copy'), t('logs')));
-  main.append(el('div', { style: 'text-align:center;padding-top:12px' }, el('div', { className: 'sign' }, el('img', { src: 'nova.svg', alt: '' }), t('created'))));
 }
 
 window.onEvent = e => {
@@ -349,7 +347,7 @@ window.onEvent = e => {
     openPc(e.pc.id);
   } else if (e.t === 'pairError') {
     pairBusy = false;
-    pairError = e.reason === 'code' ? 'wrongCode' : 'unreachable';
+    pairError = { code: 'wrongCode', closed: 'pairOff' }[e.reason] || 'unreachable';
     if (view === 'code') render();
   } else if (e.t === 'pcState') {
     pcInfo[e.pc] = { ...(pcInfo[e.pc] || {}), state: e.state };

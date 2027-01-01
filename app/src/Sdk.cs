@@ -17,13 +17,23 @@ namespace Twinphone
 
     internal static class Sdk
     {
-        private const string Repo = "https://dl.google.com/android/repository/";
+        private static string Repo
+        {
+            get
+            {
+                string test = Program.Test ? Environment.GetEnvironmentVariable("TWINPHONE_REPO") : null;
+                return string.IsNullOrEmpty(test) ? "https://dl.google.com/android/repository/" : test;
+            }
+        }
+
+        public static string Storage = "";
         public static readonly int[] Apis = { 36, 35, 34 };
 
-        public static string Root { get { return System.IO.Path.Combine(Program.DataDir, "sdk"); } }
+        public static string Home { get { return string.IsNullOrEmpty(Storage) ? Program.DataDir : Storage; } }
+        public static string Root { get { return System.IO.Path.Combine(Home, "sdk"); } }
         public static string Adb { get { return System.IO.Path.Combine(Root, @"platform-tools\adb.exe"); } }
         public static string Emulator { get { return System.IO.Path.Combine(Root, @"emulator\emulator.exe"); } }
-        public static string AvdHome { get { return System.IO.Path.Combine(Program.DataDir, "avd"); } }
+        public static string AvdHome { get { return System.IO.Path.Combine(Home, "avd"); } }
 
         public static bool ToolsReady { get { return File.Exists(Adb) && File.Exists(Emulator); } }
 
@@ -154,75 +164,203 @@ namespace Twinphone
             return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
         }
 
-        public static void Install(List<RemotePackage> packages, Action<long, long> progress, Func<bool> cancelled)
+        public static long Total(List<RemotePackage> packages)
+        {
+            long t = 0;
+            foreach (RemotePackage p in packages) t += p.Size;
+            return t;
+        }
+
+        public static List<string> Missing(int api, bool playStore)
+        {
+            List<string> l = new List<string>();
+            if (!File.Exists(Adb)) l.Add("platform-tools");
+            if (!File.Exists(Emulator)) l.Add("emulator");
+            if (!ImageReady(api, playStore)) l.Add(ImagePath(api, playStore));
+            return l;
+        }
+
+        public static long SpaceNeeded(long download) { return download * 12 / 5 + (3L << 30); }
+
+        public static long FreeSpace()
+        {
+            try { return new DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(Root))).AvailableFreeSpace; }
+            catch { return long.MaxValue; }
+        }
+
+        private static string DownloadDir { get { return System.IO.Path.Combine(Root, ".dl"); } }
+
+        private static string LocalFile(RemotePackage p) { return System.IO.Path.Combine(DownloadDir, System.IO.Path.GetFileName(new Uri(p.Url).AbsolutePath)); }
+
+        public static void Install(List<RemotePackage> packages, SetupJob job)
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            long total = 0, done = 0;
-            foreach (RemotePackage p in packages) total += p.Size;
-            string dl = System.IO.Path.Combine(Root, ".dl");
-            Directory.CreateDirectory(dl);
+            Directory.CreateDirectory(DownloadDir);
+            CleanTemp();
+            job.Total = Total(packages);
+            long before = 0;
             foreach (RemotePackage p in packages)
             {
-                string file = System.IO.Path.Combine(dl, System.IO.Path.GetFileName(new Uri(p.Url).AbsolutePath));
-                if (!(File.Exists(file) && new FileInfo(file).Length == p.Size && Sha1Of(file) == p.Sha1))
+                string file = LocalFile(p);
+                job.Item = p.Path;
+                job.SetPhase(JobPhase.Download);
+                job.Done = before;
+                if (!File.Exists(file)) Download(p, file, before, job);
+                job.SetPhase(JobPhase.Verify);
+                if (p.Sha1 != null && Sha1Of(file, job) != p.Sha1)
                 {
-                    string part = file + ".part";
-                    Log.Info("Downloading " + p.Url);
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(p.Url);
-                    req.UserAgent = "Twinphone";
-                    using (WebResponse resp = req.GetResponse())
-                    using (Stream input = resp.GetResponseStream())
-                    using (FileStream output = File.Create(part))
-                    {
-                        byte[] buf = new byte[1 << 16];
-                        long start = done;
-                        DateTime last = DateTime.MinValue;
-                        int n;
-                        while ((n = input.Read(buf, 0, buf.Length)) > 0)
-                        {
-                            if (cancelled()) throw new OperationCanceledException();
-                            output.Write(buf, 0, n);
-                            done += n;
-                            if ((DateTime.Now - last).TotalMilliseconds > 250) { last = DateTime.Now; progress(done, total); }
-                        }
-                        done = start + p.Size;
-                    }
-                    if (p.Sha1 != null && Sha1Of(part) != p.Sha1)
-                    {
-                        File.Delete(part);
-                        throw new Exception("The download of " + p.Path + " is damaged. Try again.");
-                    }
-                    if (File.Exists(file)) File.Delete(file);
-                    File.Move(part, file);
+                    File.Delete(file);
+                    throw new SetupException("errDamaged", "Wrong checksum for " + p.Path);
                 }
-                else done += p.Size;
-                progress(done, total);
-                Extract(p.Path, file);
+                before += p.Size;
+                job.Done = before;
+            }
+            foreach (RemotePackage p in packages)
+            {
+                string file = LocalFile(p);
+                job.Item = p.Path;
+                job.SetPhase(JobPhase.Unpack);
+                Extract(p.Path, file, job);
                 File.Delete(file);
+            }
+            Forget();
+        }
+
+        public static void Forget()
+        {
+            try { if (Directory.Exists(DownloadDir)) Directory.Delete(DownloadDir, true); }
+            catch (Exception ex) { Log.Warn("Clean downloads: " + ex.Message); }
+            CleanTemp();
+        }
+
+        private static void CleanTemp()
+        {
+            if (!Directory.Exists(Root)) return;
+            foreach (string d in Directory.GetDirectories(Root, ".tmp-*"))
+            {
+                try { Directory.Delete(d, true); } catch (Exception ex) { Log.Warn("Clean " + d + ": " + ex.Message); }
             }
         }
 
-        private static void Extract(string path, string zip)
+        private static void Download(RemotePackage p, string file, long before, SetupJob job)
         {
-            string[] parts = path.Split(';');
-            string target = Root;
-            foreach (string s in parts) target = System.IO.Path.Combine(target, s);
-            string tmp = System.IO.Path.Combine(Root, ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
-            Log.Info("Extracting " + path);
-            ZipFile.ExtractToDirectory(zip, tmp);
-            string[] dirs = Directory.GetDirectories(tmp);
-            string source = dirs.Length == 1 && Directory.GetFiles(tmp).Length == 0 ? dirs[0] : tmp;
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target));
-            if (Directory.Exists(target)) Directory.Delete(target, true);
-            Directory.Move(source, target);
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            string part = file + ".part";
+            long have = File.Exists(part) ? new FileInfo(part).Length : 0;
+            if (p.Size > 0 && have > p.Size) { File.Delete(part); have = 0; }
+            if (have < p.Size || p.Size == 0)
+            {
+                Log.Info("Downloading " + p.Url + (have > 0 ? " from " + have : ""));
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(p.Url);
+                req.UserAgent = "Twinphone";
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
+                if (have > 0) req.AddRange(have);
+                job.Request = req;
+                try
+                {
+                    job.Check();
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream input = resp.GetResponseStream())
+                    {
+                        bool resume = have > 0 && resp.StatusCode == HttpStatusCode.PartialContent;
+                        if (!resume) have = 0;
+                        using (FileStream output = new FileStream(part, resume ? FileMode.Append : FileMode.Create, FileAccess.Write))
+                        {
+                            byte[] buf = new byte[1 << 16];
+                            int n;
+                            while ((n = input.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                job.Check();
+                                output.Write(buf, 0, n);
+                                have += n;
+                                job.Report(before + have);
+                            }
+                        }
+                    }
+                }
+                finally { job.Request = null; }
+            }
+            job.Check();
+            if (p.Size > 0 && new FileInfo(part).Length < p.Size) throw new SetupException("errNetwork", "Connection closed after " + have + " of " + p.Size);
+            File.Move(part, file);
         }
 
-        private static string Sha1Of(string file)
+        private static void Extract(string path, string zip, SetupJob job)
+        {
+            string target = Root;
+            foreach (string s in path.Split(';')) target = System.IO.Path.Combine(target, s);
+            string tmp = System.IO.Path.Combine(Root, ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Log.Info("Extracting " + path);
+            try
+            {
+                Directory.CreateDirectory(tmp);
+                string root = System.IO.Path.GetFullPath(tmp) + "\\";
+                using (ZipArchive a = ZipFile.OpenRead(zip))
+                {
+                    long total = 0, done = 0;
+                    foreach (ZipArchiveEntry e in a.Entries) total += e.Length;
+                    byte[] buf = new byte[1 << 18];
+                    foreach (ZipArchiveEntry e in a.Entries)
+                    {
+                        string to = System.IO.Path.GetFullPath(System.IO.Path.Combine(tmp, e.FullName));
+                        if (!to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new SetupException("errDamaged", "Unexpected path " + e.FullName);
+                        if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(to); continue; }
+                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to));
+                        using (Stream input = e.Open())
+                        using (FileStream output = File.Create(to))
+                        {
+                            int n;
+                            while ((n = input.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                job.Check();
+                                output.Write(buf, 0, n);
+                                done += n;
+                                job.Part(total > 0 ? (double)done / total : 1);
+                            }
+                        }
+                    }
+                }
+                string[] dirs = Directory.GetDirectories(tmp);
+                string source = dirs.Length == 1 && Directory.GetFiles(tmp).Length == 0 ? dirs[0] : tmp;
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target));
+                if (Directory.Exists(target)) Directory.Delete(target, true);
+                MoveWithRetry(source, target);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch (Exception ex) { Log.Warn("Clean " + tmp + ": " + ex.Message); }
+            }
+        }
+
+        private static void MoveWithRetry(string from, string to)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { Directory.Move(from, to); return; }
+                catch (IOException) { if (i >= 20) throw; }
+                catch (UnauthorizedAccessException) { if (i >= 20) throw; }
+                System.Threading.Thread.Sleep(500);
+            }
+        }
+
+        private static string Sha1Of(string file, SetupJob job)
         {
             using (SHA1 sha = SHA1.Create())
             using (FileStream f = File.OpenRead(file))
-                return Hex(sha.ComputeHash(f));
+            {
+                byte[] buf = new byte[1 << 20];
+                long done = 0;
+                int n;
+                while ((n = f.Read(buf, 0, buf.Length)) > 0)
+                {
+                    job.Check();
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                    done += n;
+                    job.Part(f.Length > 0 ? (double)done / f.Length : 1);
+                }
+                sha.TransformFinalBlock(buf, 0, 0);
+                return Hex(sha.Hash);
+            }
         }
     }
 }

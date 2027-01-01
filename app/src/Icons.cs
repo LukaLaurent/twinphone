@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -113,6 +115,117 @@ namespace Twinphone
                 g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
                 g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
             }
+        }
+
+        public static void DrawCheck(Graphics g, RectangleF r, Color c, float width)
+        {
+            using (Pen pen = new Pen(c, width))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                g.DrawLines(pen, new[] { new PointF(r.X + r.Width * 0.3f, r.Y + r.Height * 0.52f), new PointF(r.X + r.Width * 0.44f, r.Y + r.Height * 0.66f), new PointF(r.X + r.Width * 0.71f, r.Y + r.Height * 0.36f) });
+            }
+        }
+
+        private static readonly string[] NovaPaths =
+        {
+            "F28C28|M52 92C44 60 46 34 58 22C72 30 88 50 96 70Z",
+            "F28C28|M148 92C156 60 154 34 142 22C128 30 112 50 104 70Z",
+            "20252B|M60 80C56 60 58 44 63 36C72 44 80 56 86 68Z",
+            "20252B|M140 80C144 60 142 44 137 36C128 44 120 56 114 68Z",
+            "F28C28|M100 58C140 58 172 80 170 112C168 136 130 160 100 174C70 160 32 136 30 112C28 80 60 58 100 58Z",
+            "F5F3EF|clip|M100 180C82 168 50 150 36 124C58 128 80 122 100 136C120 122 142 128 164 124C150 150 118 168 100 180Z",
+            "F5F3EF|M100 74C101 81 103 83 110 84C103 85 101 87 100 94C99 87 97 85 90 84C97 83 99 81 100 74Z",
+        };
+
+        private static GraphicsPath ParsePath(string d)
+        {
+            GraphicsPath p = new GraphicsPath();
+            List<float> nums = new List<float>();
+            char cmd = ' ';
+            PointF cur = PointF.Empty;
+            int i = 0;
+            while (true)
+            {
+                bool end = i >= d.Length;
+                char ch = end ? 'Z' : d[i];
+                if (end || char.IsLetter(ch))
+                {
+                    if (cmd == 'M' && nums.Count >= 2) { cur = new PointF(nums[0], nums[1]); p.StartFigure(); }
+                    else if (cmd == 'C')
+                    {
+                        for (int k = 0; k + 5 < nums.Count; k += 6)
+                        {
+                            PointF c1 = new PointF(nums[k], nums[k + 1]), c2 = new PointF(nums[k + 2], nums[k + 3]), e = new PointF(nums[k + 4], nums[k + 5]);
+                            p.AddBezier(cur, c1, c2, e);
+                            cur = e;
+                        }
+                    }
+                    nums.Clear();
+                    if (end) break;
+                    cmd = ch;
+                    if (cmd == 'Z') p.CloseFigure();
+                    i++;
+                    continue;
+                }
+                if (ch == ' ' || ch == ',') { i++; continue; }
+                int s = i;
+                i++;
+                while (i < d.Length && (char.IsDigit(d[i]) || d[i] == '.')) i++;
+                nums.Add(float.Parse(d.Substring(s, i - s), CultureInfo.InvariantCulture));
+            }
+            return p;
+        }
+
+        public static void Nova(Graphics g, RectangleF r)
+        {
+            Smooth(g);
+            GraphicsState state = g.Save();
+            float scale = Math.Min(r.Width / 160f, r.Height / 168f);
+            g.TranslateTransform(r.X + (r.Width - 160 * scale) / 2f, r.Y + (r.Height - 168 * scale) / 2f);
+            g.ScaleTransform(scale, scale);
+            g.TranslateTransform(-20, -14);
+            using (GraphicsPath head = ParsePath(NovaPaths[4].Split('|')[1]))
+            {
+                foreach (string spec in NovaPaths)
+                {
+                    string[] parts = spec.Split('|');
+                    Color c = Theme.C(int.Parse(parts[0], NumberStyles.HexNumber));
+                    using (GraphicsPath path = ParsePath(parts[parts.Length - 1]))
+                    using (SolidBrush br = new SolidBrush(c))
+                    {
+                        if (parts.Length == 3)
+                        {
+                            Region old = g.Clip;
+                            g.SetClip(head, CombineMode.Intersect);
+                            g.FillPath(br, path);
+                            g.Clip = old;
+                        }
+                        else g.FillPath(br, path);
+                    }
+                }
+            }
+            using (SolidBrush dark = new SolidBrush(Theme.Charcoal))
+            using (SolidBrush white = new SolidBrush(Color.White))
+            {
+                g.FillEllipse(dark, 76 - 7, 110 - 9, 14, 18);
+                g.FillEllipse(dark, 124 - 7, 110 - 9, 14, 18);
+                g.FillEllipse(white, 78.5f - 2.4f, 106 - 2.4f, 4.8f, 4.8f);
+                g.FillEllipse(white, 126.5f - 2.4f, 106 - 2.4f, 4.8f, 4.8f);
+                g.FillEllipse(dark, 100 - 9, 163 - 6.5f, 18, 13);
+            }
+            g.Restore(state);
+        }
+
+        public static void NovaBadge(Graphics g, RectangleF r)
+        {
+            Smooth(g);
+            using (GraphicsPath p = Rounded(r, r.Width * 0.22f))
+            using (SolidBrush br = new SolidBrush(Theme.Charcoal))
+                g.FillPath(br, p);
+            float pad = r.Width * 0.16f;
+            Nova(g, RectangleF.Inflate(r, -pad, -pad));
         }
     }
 }

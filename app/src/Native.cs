@@ -60,6 +60,12 @@ namespace Twinphone
 
     internal static class Monitors
     {
+        public static float Scale(MonitorInfo m, int height)
+        {
+            if (m == null) return 1f;
+            return Math.Max(0.75f, Math.Min(m.Dpi / 96f, (m.Work.Height - 8) / (float)height));
+        }
+
         private static MonitorInfo Describe(IntPtr h)
         {
             MONITORINFOEX info = new MONITORINFOEX();

@@ -32,6 +32,17 @@ namespace Twinphone
 
         public string Value { get { return box.Text; } }
 
+        public void DigitsOnly(int max)
+        {
+            box.MaxLength = max;
+            box.KeyPress += delegate(object s, KeyPressEventArgs e) { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+        }
+
+        public void OnEnter(Action action)
+        {
+            box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; action(); } };
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);

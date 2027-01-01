@@ -61,6 +61,59 @@ namespace Twinphone
         }
     }
 
+    internal sealed class TextDialog : DialogShell
+    {
+        public readonly RichTextBox Box;
+
+        public TextDialog(string title, string hint, string text, int height, string action, Action<TextDialog> run)
+        {
+            MonitorInfo m = Monitors.AtCursor();
+            float sc = Monitors.Scale(m, height + 260);
+            Func<float, int> D = delegate(float v) { return (int)Math.Round(v * sc); };
+            Palette p = Theme.P;
+            Text = "Twinphone";
+            BackColor = p.Bg;
+            Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
+            int w = D(540), pad = D(26);
+            Label t = Ui.Text(title, Fonts.Head(19f * sc), p.Text, p.Bg);
+            t.Location = new Point(pad, D(24));
+            Controls.Add(t);
+            Label h = Ui.Text(hint, Fonts.Body(13.5f * sc), p.Muted, p.Bg);
+            h.MaximumSize = new Size(w - 2 * pad, 0);
+            h.Location = new Point(pad, t.Top + t.PreferredHeight + D(8));
+            Controls.Add(h);
+            Card card = new Card(sc);
+            card.Bounds = new Rectangle(pad, h.Top + h.PreferredHeight + D(16), w - 2 * pad, D(height));
+            Box = new RichTextBox();
+            Box.BorderStyle = BorderStyle.None;
+            Box.ReadOnly = true;
+            Box.DetectUrls = false;
+            Box.BackColor = p.Surface;
+            Box.ForeColor = p.Text;
+            Box.Font = Fonts.Body(13f * sc);
+            Box.Text = text;
+            Box.Bounds = new Rectangle(D(16), D(14), card.Width - D(26), card.Height - D(28));
+            Box.HandleCreated += delegate { if (p.Dark) Frame.DarkScroll(Box.Handle); };
+            card.Controls.Add(Box);
+            Controls.Add(card);
+            PillButton close = new PillButton(sc, L.T("close"), action == null, delegate { Close(); });
+            int right = w - pad;
+            if (action != null)
+            {
+                PillButton go = new PillButton(sc, action, true, delegate { run(this); });
+                go.Location = new Point(right - go.Width, card.Bottom + D(20));
+                Controls.Add(go);
+                right = go.Left - D(10);
+                ActiveControl = go;
+            }
+            close.Location = new Point(right - close.Width, card.Bottom + D(20));
+            Controls.Add(close);
+            if (action == null) ActiveControl = close;
+            ClientSize = new Size(w, close.Bottom + D(24));
+            StartPosition = FormStartPosition.CenterParent;
+        }
+    }
+
     internal class DialogShell : Form
     {
         public DialogShell()
@@ -105,6 +158,11 @@ namespace Twinphone
 
     internal static class Frame
     {
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string app, string id);
+
+        public static void DarkScroll(IntPtr hwnd) { try { SetWindowTheme(hwnd, "DarkMode_Explorer", null); } catch { } }
+
         public static void Apply(IntPtr hwnd)
         {
             try

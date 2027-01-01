@@ -19,10 +19,9 @@ namespace Twinphone
         public bool PlayStore, External;
         public int RamMb, Cores;
         public DevState State;
-        public string Task;
         public string Error;
         public Process Proc;
-        public bool InUse;
+        public bool InUse, Pending;
         public StringBuilder Output;
 
         public string Detail()
@@ -36,7 +35,7 @@ namespace Twinphone
 
     internal static class Adb
     {
-        public const int ServerPort = 5137;
+        public static int ServerPort { get { return Program.Test ? 5138 : 5137; } }
 
         public static string Run(string args, int timeoutMs)
         {
@@ -209,8 +208,21 @@ namespace Twinphone
             if (h != null) h();
         }
 
+        private volatile bool paused;
+
+        public void Pause(bool on)
+        {
+            if (!on) { paused = false; return; }
+            paused = true;
+            while (Thread.VolatileRead(ref refreshing) != 0) Thread.Sleep(50);
+            StopAll();
+            if (Sdk.ToolsReady) Adb.Run("kill-server", 5000);
+            Thread.Sleep(500);
+        }
+
         public void Refresh()
         {
+            if (paused) return;
             if (Interlocked.Exchange(ref refreshing, 1) == 1) return;
             try { RefreshNow(); }
             catch (Exception ex) { Log.Error("Refresh: " + ex.Message); }
@@ -225,6 +237,7 @@ namespace Twinphone
                 lock (gate)
                 {
                     list.Clear();
+                    if (DevTools.NoPhones) return;
                     list.Add(DemoPhone("Twinphone 1", 36, true, DevState.On));
                     list.Add(DemoPhone("Work phone", 35, false, DevState.Off));
                 }
@@ -297,7 +310,7 @@ namespace Twinphone
                     foreach (VirtualPhone p in list) if (p.Id == o.Id) cur = p;
                     next.Add(cur ?? o);
                 }
-                foreach (VirtualPhone p in list) if (p.Task != null && !next.Contains(p)) next.Add(p);
+                foreach (VirtualPhone p in list) if (p.Pending && !next.Contains(p)) next.Add(p);
                 list.Clear();
                 list.AddRange(next);
                 Checked = true;
@@ -462,14 +475,33 @@ namespace Twinphone
             ThreadPool.QueueUserWorkItem(delegate { Refresh(); });
         }
 
-        public void SetTask(VirtualPhone p, string task)
+        public static void Change(VirtualPhone p, string name, int ramMb, int cores)
         {
-            p.Task = task;
-            Raise();
+            string config = Path.Combine(Sdk.AvdHome, p.Avd + ".avd", "config.ini");
+            Dictionary<string, string> set = new Dictionary<string, string>();
+            set["avd.ini.displayname"] = name.Trim();
+            set["hw.ramSize"] = ramMb.ToString();
+            set["hw.cpu.ncore"] = cores.ToString();
+            List<string> lines = new List<string>(File.ReadAllLines(config));
+            for (int i = 0; i < lines.Count; i++)
+            {
+                int eq = lines[i].IndexOf('=');
+                string key = eq > 0 ? lines[i].Substring(0, eq).Trim() : "";
+                string v;
+                if (!set.TryGetValue(key, out v)) continue;
+                lines[i] = key + "=" + v;
+                set.Remove(key);
+            }
+            foreach (KeyValuePair<string, string> e in set) lines.Add(e.Key + "=" + e.Value);
+            File.WriteAllText(config, string.Join("\n", lines.ToArray()) + "\n", new UTF8Encoding(false));
+            Log.Info("Changed virtual phone " + p.Avd + " (" + ramMb + " MB, " + cores + " cores)");
         }
+
+        public static bool HasAvds() { try { return ReadAvds().Count > 0; } catch { return false; } }
 
         public void AddPending(VirtualPhone p)
         {
+            p.Pending = true;
             lock (gate) list.Add(p);
             Raise();
         }
@@ -501,7 +533,7 @@ namespace Twinphone
         {
             lock (p)
             {
-                if (p.External || p.State == DevState.On) return;
+                if (p.External || p.State == DevState.On || paused) return;
                 if (p.State == DevState.Stopping) WaitState(p, DevState.Off, 30000);
                 if (p.State == DevState.Starting) { WaitState(p, DevState.On, 360000); if (p.State != DevState.On) throw new Exception(p.Error ?? "Start failed"); return; }
                 p.State = DevState.Starting;
@@ -514,7 +546,7 @@ namespace Twinphone
                 if (!Sdk.ImageReady(p.Api, p.PlayStore)) throw new Exception(L.T("errNoImage"));
                 int port = FreePort(Adb.Devices());
                 string serial = "emulator-" + port;
-                string args = "-avd " + p.Avd + " -port " + port + " -no-boot-anim -gpu host -no-metrics" + (cfg.ShowWindow ? "" : " -no-window");
+                string args = "-avd " + p.Avd + " -port " + port + " -no-boot-anim -gpu " + (cfg.SoftwareGraphics ? "swiftshader_indirect" : "host") + " -no-metrics" + (cfg.ShowWindow ? "" : " -no-window");
                 ProcessStartInfo psi = new ProcessStartInfo(Sdk.Emulator, args);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;

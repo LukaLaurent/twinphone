@@ -73,13 +73,13 @@ namespace Twinphone
 
         public static bool IsInstalledCopy { get { return Same(Program.AppRoot, InstalledFolder); } }
 
-        public static bool HasPhones { get { return Directory.Exists(Sdk.Root) || (Directory.Exists(Sdk.AvdHome) && Directory.GetFileSystemEntries(Sdk.AvdHome).Length > 0); } }
+        public static bool HasPhones { get { return string.IsNullOrEmpty(Sdk.Storage) && (Directory.Exists(Sdk.Root) || (Directory.Exists(Sdk.AvdHome) && Directory.GetFileSystemEntries(Sdk.AvdHome).Length > 0)); } }
 
         private static bool InSetupFolder { get { return Program.AppRoot.StartsWith(LocalDir + "\\", StringComparison.OrdinalIgnoreCase); } }
 
         public static bool NeedsWelcome(Settings cfg)
         {
-            return !IsInstalledCopy && !File.Exists(FlagPath) && (InSetupFolder || !(cfg.Welcomed || HasPhones));
+            return !Program.Packaged && !IsInstalledCopy && !File.Exists(FlagPath) && (InSetupFolder || !(cfg.Welcomed || HasPhones || !string.IsNullOrEmpty(Sdk.Storage)));
         }
 
         public static string SuggestedTarget
@@ -127,7 +127,7 @@ namespace Twinphone
             CopyDir(Path.Combine(src, @"app\server"), Path.Combine(target, @"app\server"));
             string data = Path.Combine(target, "data");
             Directory.CreateDirectory(data);
-            foreach (string name in new[] { "settings.ini", "phones.ini", "pc.id" })
+            foreach (string name in new[] { "settings.json", "settings.ini", "phones.ini", "pc.id" })
             {
                 string f = Path.Combine(Program.DataDir, name), to = Path.Combine(data, name);
                 if (File.Exists(f) && !File.Exists(to)) File.Copy(f, to);
@@ -142,7 +142,8 @@ namespace Twinphone
         {
             string avd = Path.Combine(data, "avd"), sdk = Path.Combine(data, "sdk");
             bool movedAvd = false;
-            if (HasPhones) StopPrograms(Program.DataDir);
+            if (!HasPhones) return;
+            StopPrograms(Program.DataDir);
             try
             {
                 if (Directory.Exists(Sdk.AvdHome)) { MoveDir(Sdk.AvdHome, avd); movedAvd = true; }
@@ -236,7 +237,7 @@ namespace Twinphone
                     k.SetValue("UninstallString", "\"" + Program.LauncherExe + "\" " + Program.ArgsFor(script) + " --uninstall");
                     k.SetValue("NoModify", 1, RegistryValueKind.DWord);
                     k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                    k.SetValue("EstimatedSize", 1024, RegistryValueKind.DWord);
+                    k.SetValue("EstimatedSize", 2560, RegistryValueKind.DWord);
                 }
                 Log.Info("Registered in Apps");
             }
@@ -297,10 +298,12 @@ namespace Twinphone
             List<string> targets = new List<string>();
             if (folder != null) targets.Add(folder);
             targets.Add(LocalDir);
+            if (!string.IsNullOrEmpty(Sdk.Storage)) { targets.Add(Sdk.Root); targets.Add(Sdk.AvdHome); }
             StringBuilder list = new StringBuilder();
             foreach (string t in targets) list.Append(list.Length > 0 ? "," : "").Append("'").Append(t.Replace("'", "''")).Append("'");
             string cmd = "$p = " + Process.GetCurrentProcess().Id + "; try { Wait-Process -Id $p -Timeout 60 -ErrorAction SilentlyContinue } catch { }; Start-Sleep -Milliseconds 800; " +
-                         "foreach ($f in @(" + list + ")) { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($f + '\\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $f); $i++) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 } }";
+                         "foreach ($f in @(" + list + ")) { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($f + '\\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue; for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $f); $i++) { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 } }" +
+                         (string.IsNullOrEmpty(Sdk.Storage) ? "" : "; $h = '" + Sdk.Storage.Replace("'", "''") + "'; if ((Test-Path -LiteralPath $h) -and -not (Get-ChildItem -LiteralPath $h -Force)) { Remove-Item -LiteralPath $h -Force }");
             string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd));
             Spawn("\"" + Program.LauncherExe + "\" --headless \"" + Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") +
                   "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encoded, Path.GetTempPath());
@@ -311,6 +314,22 @@ namespace Twinphone
             if (!File.Exists(lnk)) return;
             File.Delete(lnk);
             Log.Info("Shortcut removed: " + lnk);
+        }
+
+        public static bool StoreShortcut { get { return File.Exists(DesktopPath); } }
+
+        public static void SetStoreShortcut(bool on)
+        {
+            try
+            {
+                if (!on) { Remove(DesktopPath); return; }
+                string ico = Path.Combine(Program.DataDir, "Twinphone.ico");
+                WriteIcon(ico);
+                Link(DesktopPath, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    "shell:AppsFolder\\" + Program.PackageFamily + "!Twinphone", Program.DataDir, ico, 1);
+                Log.Info("Shortcut created: " + DesktopPath);
+            }
+            catch (Exception ex) { Log.Warn("Desktop shortcut: " + ex.Message); }
         }
 
         private static void Create(string lnk, string script, string root)
@@ -375,6 +394,38 @@ namespace Twinphone
             }
         }
 
+        public static void WriteStoreImages(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Tile(dir, "StoreLogo.png", 50, 50, 1f);
+            Tile(dir, "Square44x44Logo.png", 44, 44, 1f);
+            foreach (int s in new[] { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 })
+            {
+                Tile(dir, "Square44x44Logo.targetsize-" + s + ".png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-unplated.png", s, s, 1f);
+                Tile(dir, "Square44x44Logo.targetsize-" + s + "_altform-lightunplated.png", s, s, 1f);
+            }
+            Tile(dir, "SmallTile.png", 71, 71, 0.8f);
+            Tile(dir, "Square150x150Logo.png", 150, 150, 0.66f);
+            Tile(dir, "Wide310x150Logo.png", 310, 150, 0.66f);
+            Tile(dir, "LargeTile.png", 310, 310, 0.66f);
+            Tile(dir, "SplashScreen.png", 620, 300, 0.5f);
+        }
+
+        private static void Tile(string dir, string name, int w, int h, float part)
+        {
+            int s = (int)Math.Round(Math.Min(w, h) * part);
+            using (Bitmap b = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(b))
+            using (Bitmap icon = Icons.App(s, Mark.Ready))
+            {
+                g.Clear(Color.Transparent);
+                Icons.Smooth(g);
+                g.DrawImage(icon, (w - s) / 2, (h - s) / 2, s, s);
+                b.Save(Path.Combine(dir, name), ImageFormat.Png);
+            }
+        }
+
         public static void WriteAssets(string dir)
         {
             Directory.CreateDirectory(dir);
@@ -416,7 +467,7 @@ namespace Twinphone
             this.prepare = prepare;
             this.cfg = cfg;
             MonitorInfo m = Monitors.AtCursor();
-            sc = m == null ? 1f : m.Dpi / 96f;
+            sc = Monitors.Scale(m, 600);
             Text = "Twinphone";
             Icon = Icons.MakeIcon(Math.Max(32, D(32)), Mark.Ready);
             BackColor = Theme.P.Bg;

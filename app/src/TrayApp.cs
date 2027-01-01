@@ -26,10 +26,10 @@ namespace Twinphone
         private bool exiting;
         private int pendingRefresh;
 
-        public bool SetupBusy { get; private set; }
-        public double SetupProgress { get; private set; }
-        public string SetupError { get; private set; }
-        public bool FirewallReady { get; private set; }
+        public SetupJob Job;
+        public bool FirewallReady = true;
+        public string VirtProblem;
+        public double StorageProgress = -1;
 
         public TrayApp(bool showWindow, bool preview)
         {
@@ -42,6 +42,13 @@ namespace Twinphone
             Dm = new DeviceManager(Cfg);
             Br = new Bridge(Cfg, Dm);
             if (preview) return;
+            if (!Cfg.SetupKnown)
+            {
+                Cfg.SetupKnown = true;
+                Cfg.SetupDone = DeviceManager.HasAvds() || Phones.All().Count > 0;
+                Cfg.Save();
+            }
+            if (Program.Packaged) { bool on = Startup.IsSet(); if (on != Cfg.StartWithWindows) { Cfg.StartWithWindows = on; Cfg.Save(); } }
 
             Dm.Changed += Notify;
             Br.Changed += Notify;
@@ -62,7 +69,7 @@ namespace Twinphone
             Install.RefreshShortcuts();
             Br.Begin();
             Dm.Begin();
-            ThreadPool.QueueUserWorkItem(delegate { FirewallReady = Firewall.Ready(); Notify(); });
+            ThreadPool.QueueUserWorkItem(delegate { FirewallReady = Firewall.Ready(Cfg.Port); VirtProblem = Virt.Problem(); if (VirtProblem != null) Log.Warn("Virtualization: " + VirtProblem); Notify(); });
             if (Cfg.StartLast && Sdk.ToolsReady)
             {
                 ThreadPool.QueueUserWorkItem(delegate
@@ -125,7 +132,6 @@ namespace Twinphone
             if (Br.ListenError != null) return L.T("stPortBusy");
             List<Session> live = Br.Sessions();
             if (live.Count > 0) return L.F("stLive", live[0].Phone.Name);
-            if (!Sdk.ToolsReady) return L.T("stSetup");
             bool any = false;
             foreach (VirtualPhone p in Dm.Snapshot()) if (p.Avd != null || p.External) any = true;
             if (!any) return L.T("stEmpty");
@@ -138,7 +144,6 @@ namespace Twinphone
             List<Session> live = Br.Sessions();
             if (live.Count > 1) return L.F("hintLiveMany", live.Count);
             if (live.Count == 1) return L.F("hintLive", live[0].Device.Name);
-            if (!Sdk.ToolsReady) return L.T("hintSetup");
             bool any = false;
             foreach (VirtualPhone p in Dm.Snapshot()) if (p.Avd != null || p.External) any = true;
             if (!any) return L.T("hintEmpty");
@@ -169,7 +174,7 @@ namespace Twinphone
                 {
                     if (x.State == DevState.Off) Dm.StartAsync(x); else Dm.StopAsync(x);
                 });
-                it.Enabled = Dm.Checked && (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting) && v.Task == null;
+                it.Enabled = Dm.Checked && (v.State == DevState.Off || v.State == DevState.On || v.State == DevState.Starting);
                 menu.Items.Add(it);
                 count++;
             }
@@ -181,6 +186,7 @@ namespace Twinphone
         public void OpenWindow()
         {
             if (exiting) return;
+            Program.CloseSplash();
             if (window != null && !window.IsDisposed)
             {
                 if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
@@ -191,6 +197,7 @@ namespace Twinphone
             window.FormClosed += delegate { window = null; };
             window.Show();
             window.Activate();
+            if (Program.Ready != null) { Action<Form> ready = Program.Ready; Program.Ready = null; ready(window); }
             ThreadPool.QueueUserWorkItem(delegate { Dm.Refresh(); });
         }
 
@@ -224,6 +231,8 @@ namespace Twinphone
             else if (name == "stopOnQuit") Cfg.StopOnQuit = on;
             else if (name == "showWindow") Cfg.ShowWindow = on;
             else if (name == "findOthers") Cfg.FindOthers = on;
+            else if (name == "allowPairing") Cfg.AllowPairing = on;
+            else if (name == "softwareGraphics") Cfg.SoftwareGraphics = on;
             Cfg.Save();
             Log.Info("Setting " + name + " = " + on);
             if (name == "findOthers") ThreadPool.QueueUserWorkItem(delegate { Dm.Refresh(); });
@@ -235,95 +244,205 @@ namespace Twinphone
             {
                 try { Firewall.Allow(Cfg.Port); }
                 catch (Exception ex) { Log.Warn("Firewall: " + ex.Message); }
-                FirewallReady = Firewall.Ready();
+                FirewallReady = Firewall.Ready(Cfg.Port);
                 Notify();
             });
         }
 
-        public void ShowLicense()
+        public string SetPort(int port)
+        {
+            if (port == Cfg.Port) return null;
+            if (!Settings.ValidPort(port)) return L.T("portInvalid");
+            if (!Bridge.PortFree(port)) return L.F("hintPortBusy", port);
+            Cfg.Port = port;
+            Cfg.Save();
+            Br.Restart();
+            ThreadPool.QueueUserWorkItem(delegate { FirewallReady = Firewall.Ready(port); Notify(); });
+            return null;
+        }
+
+        public void FinishSetup()
+        {
+            Cfg.SetupKnown = true;
+            Cfg.SetupDone = true;
+            Cfg.Save();
+            if (window != null) window.Rebuild();
+        }
+
+        public void LoadLicense(Action<string> done)
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try
-                {
-                    string text;
-                    Sdk.Resolve(new List<string> { "platform-tools" }, out text);
-                    string file = Path.Combine(Path.GetTempPath(), "Android SDK License.txt");
-                    File.WriteAllText(file, (text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n"), Encoding.UTF8);
-                    Process.Start("notepad.exe", "\"" + file + "\"");
-                }
+                string text = null;
+                try { Sdk.Resolve(new List<string> { "platform-tools" }, out text); }
                 catch (Exception ex) { Log.Warn("License: " + ex.Message); }
+                Post(delegate { done(text); });
             });
         }
 
-        public void InstallTools()
+        public void LoadSize(int api, bool playStore, Action<long> done)
         {
-            if (SetupBusy) return;
-            SetupBusy = true;
-            SetupError = null;
-            SetupProgress = 0;
-            Notify();
             ThreadPool.QueueUserWorkItem(delegate
             {
+                long size = 0;
                 try
                 {
                     string text;
-                    List<RemotePackage> pk = Sdk.Resolve(new List<string> { "platform-tools", "emulator" }, out text);
-                    Sdk.AcceptLicense(text);
-                    Sdk.Install(pk, delegate(long d, long t) { SetupProgress = t > 0 ? (double)d / t : 0; Notify(); }, delegate { return exiting; });
-                    Log.Info("Android tools installed");
+                    size = Sdk.Total(Sdk.Resolve(Sdk.Missing(api, playStore), out text));
+                }
+                catch (Exception ex) { Log.Warn("Download size: " + ex.Message); }
+                Post(delegate { done(size); });
+            });
+        }
+
+        public void CreatePhone(SetupJob job)
+        {
+            if (Job != null || StorageProgress >= 0) return;
+            Job = job;
+            job.Changed = Notify;
+            VirtualPhone row = new VirtualPhone();
+            row.Id = "new:" + Guid.NewGuid().ToString("N");
+            row.Name = job.Name;
+            row.Api = job.Api;
+            row.PlayStore = job.PlayStore;
+            job.Row = row;
+            Dm.AddPending(row);
+            RunJob(job);
+        }
+
+        public void RetryJob()
+        {
+            SetupJob job = Job;
+            if (job == null || job.Phase != JobPhase.Failed) return;
+            job.SetPhase(JobPhase.Prepare);
+            RunJob(job);
+        }
+
+        public void CancelJob()
+        {
+            SetupJob job = Job;
+            if (job == null) return;
+            bool failed = job.Phase == JobPhase.Failed;
+            job.Cancel();
+            Job = null;
+            Dm.RemovePending(job.Row);
+            if (failed) ThreadPool.QueueUserWorkItem(delegate { lock (setupGate) if (Job == null) Sdk.Forget(); });
+        }
+
+        private readonly object setupGate = new object();
+
+        private void RunJob(SetupJob job)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (setupGate)
+                {
+                    try
+                    {
+                        job.Check();
+                        List<string> missing = Sdk.Missing(job.Api, job.PlayStore);
+                        if (missing.Count > 0)
+                        {
+                            string text;
+                            List<RemotePackage> pk = Sdk.Resolve(missing, out text);
+                            job.Check();
+                            if (!Sdk.LicenseAccepted) Sdk.AcceptLicense(text);
+                            long need = Sdk.SpaceNeeded(Sdk.Total(pk)), free = Sdk.FreeSpace();
+                            if (free < need) throw new SetupException("errSpace", "Needs " + need + " bytes, " + free + " free", Format.Size(need), Format.Size(free));
+                            Sdk.Install(pk, job);
+                        }
+                        job.Check();
+                        job.SetPhase(JobPhase.Create);
+                        string id = DeviceManager.Create(job.Name, job.Api, job.PlayStore, job.RamMb, job.Cores, job.StorageGb);
+                        Dm.RemovePending(job.Row);
+                        Job = null;
+                        Dm.Refresh();
+                        VirtualPhone created = Dm.Find(id);
+                        if (created != null && !exiting) Dm.StartAsync(created);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (job.Cancelled)
+                        {
+                            Log.Info("Setup cancelled");
+                            if (!exiting) Sdk.Forget();
+                        }
+                        else
+                        {
+                            Log.Error("Setup: " + ex);
+                            job.Row.Error = SetupJob.Explain(ex);
+                            job.Fail(ex);
+                        }
+                    }
+                }
+                Notify();
+            });
+        }
+
+        public string StorageError(string target)
+        {
+            string full = Path.GetFullPath(target);
+            if ((full + "\\").StartsWith(Sdk.Root + "\\", StringComparison.OrdinalIgnoreCase) || (full + "\\").StartsWith(Sdk.AvdHome + "\\", StringComparison.OrdinalIgnoreCase)) return L.T("wInside");
+            if (Directory.Exists(Path.Combine(full, "avd")) || Directory.Exists(Path.Combine(full, "sdk"))) return L.T("wTaken");
+            try
+            {
+                Directory.CreateDirectory(full);
+                string probe = Path.Combine(full, ".write");
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+            }
+            catch (Exception ex) { Log.Warn("Storage folder: " + ex.Message); return L.T("storageDenied"); }
+            if (!SameDrive(full))
+            {
+                long need = FolderSize(Sdk.Root) + FolderSize(Sdk.AvdHome) + (1L << 30), free = long.MaxValue;
+                try { free = new DriveInfo(Path.GetPathRoot(full)).AvailableFreeSpace; } catch { }
+                if (free < need) return L.F("errSpace", Format.Size(need), Format.Size(free));
+            }
+            return null;
+        }
+
+        private static bool SameDrive(string target) { return string.Equals(Path.GetPathRoot(target), Path.GetPathRoot(Path.GetFullPath(Sdk.Home)), StringComparison.OrdinalIgnoreCase); }
+
+        public static long FolderSize(string dir)
+        {
+            long n = 0;
+            if (Directory.Exists(dir)) foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) try { n += new FileInfo(f).Length; } catch { }
+            return n;
+        }
+
+        public void MoveStorage(string target, Action<string> done)
+        {
+            if (Job != null || StorageProgress >= 0) return;
+            StorageProgress = 0;
+            Notify();
+            Thread t = new Thread(delegate()
+            {
+                string error = null;
+                try
+                {
+                    Dm.Pause(true);
+                    Storage.Move(Sdk.Home, Path.GetFullPath(target), SameDrive(Path.GetFullPath(target)), delegate(double f) { StorageProgress = f; Notify(); }, delegate { return exiting; },
+                        delegate
+                        {
+                            Cfg.StorageFolder = Path.GetFullPath(target);
+                            Sdk.Storage = Cfg.StorageFolder;
+                            Cfg.Save();
+                            Install.FixPaths(Sdk.AvdHome);
+                        });
                 }
                 catch (Exception ex)
                 {
-                    SetupError = L.F("errDownload", ex.Message);
-                    Log.Error("Install tools: " + ex);
+                    Log.Error("Move phones: " + ex);
+                    error = L.T("storageFailed");
                 }
-                SetupBusy = false;
+                StorageProgress = -1;
+                Dm.Pause(false);
                 Dm.Refresh();
                 Notify();
+                Post(delegate { done(error); });
             });
-        }
-
-        public void CreatePhone(string name, int api, bool playStore, int ramMb, int cores, int storageGb)
-        {
-            VirtualPhone pending = new VirtualPhone();
-            pending.Id = "new:" + Guid.NewGuid().ToString("N");
-            pending.Name = name;
-            pending.Api = api;
-            pending.PlayStore = playStore;
-            pending.Task = L.T("stateInstall");
-            Dm.AddPending(pending);
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
-                {
-                    if (!Sdk.ImageReady(api, playStore))
-                    {
-                        string text;
-                        List<RemotePackage> pk = Sdk.Resolve(new List<string> { Sdk.ImagePath(api, playStore) }, out text);
-                        if (!Sdk.LicenseAccepted) Sdk.AcceptLicense(text);
-                        int last = -1;
-                        Sdk.Install(pk, delegate(long d, long t)
-                        {
-                            int pct = t > 0 ? (int)(d * 100 / t) : 0;
-                            if (pct == last) return;
-                            last = pct;
-                            Dm.SetTask(pending, pct >= 100 ? L.T("stateInstall") : L.F("stateDownload", pct));
-                        }, delegate { return exiting; });
-                    }
-                    string id = DeviceManager.Create(name, api, playStore, ramMb, cores, storageGb);
-                    Dm.RemovePending(pending);
-                    Dm.Refresh();
-                    VirtualPhone created = Dm.Find(id);
-                    if (created != null) Dm.StartAsync(created);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error("Create phone: " + ex);
-                    Dm.RemovePending(pending);
-                    Post(delegate { MessageBox.Show(L.F("errDownload", ex.Message), "Twinphone", MessageBoxButtons.OK, MessageBoxIcon.Warning); });
-                }
-            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         private void OnUserPreference(object sender, UserPreferenceChangedEventArgs e)
@@ -347,6 +466,7 @@ namespace Twinphone
         {
             if (exiting) return;
             exiting = true;
+            if (Job != null) Job.Cancel();
             if (window != null && !window.IsDisposed) window.Close();
             if (tray != null)
             {

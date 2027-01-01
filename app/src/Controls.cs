@@ -76,11 +76,13 @@ namespace Twinphone
     internal abstract class Painted : Control
     {
         protected readonly float Sc;
+        public static bool AllHover;
         protected bool Hover;
 
         protected Painted(float sc)
         {
             Sc = sc;
+            Hover = AllHover;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
         }
@@ -296,6 +298,12 @@ namespace Twinphone
             if (click != null) Click += click;
         }
 
+        public void Say(string text)
+        {
+            Text = text;
+            Invalidate();
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { OnClick(EventArgs.Empty); e.Handled = true; }
@@ -406,5 +414,151 @@ namespace Twinphone
             if (disposing) image.Dispose();
             base.Dispose(disposing);
         }
+    }
+
+    internal sealed class MinimizeButton : Painted
+    {
+        public MinimizeButton(float sc) : base(sc)
+        {
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Size = new Size(D(34), D(34));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            if (Hover)
+                using (GraphicsPath path = Icons.Rounded(new RectangleF(0, 0, Width - 1, Height - 1), 9 * Sc))
+                using (SolidBrush br = new SolidBrush(p.HoverFill))
+                    g.FillPath(br, path);
+            using (Pen pen = new Pen(Hover ? p.Text : p.Muted, 1.7f * Sc))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                g.DrawLine(pen, Width * 0.32f, Height * 0.5f, Width * 0.66f, Height * 0.5f);
+            }
+        }
+    }
+
+    internal sealed class StepDot : Painted
+    {
+        private readonly int number;
+        private readonly bool done, current;
+
+        public StepDot(float sc, int number, bool done, bool current) : base(sc)
+        {
+            this.number = number;
+            this.done = done;
+            this.current = current;
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Cursor = Cursors.Default;
+            Size = new Size(D(36), D(36));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            RectangleF r = new RectangleF(0, 0, Width - 1, Height - 1);
+            using (SolidBrush br = new SolidBrush(done ? p.Success : current ? p.OrangeSoft : p.HoverFill)) g.FillEllipse(br, r);
+            if (done) Icons.DrawCheck(g, r, Color.White, 2.4f * Sc);
+            else TextRenderer.DrawText(g, number.ToString(), Fonts.Head(16f * Sc), ClientRectangle, current ? p.Text : p.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
+    internal sealed class QrBox : Painted
+    {
+        private readonly string text;
+
+        public QrBox(float sc, string text, int size) : base(sc)
+        {
+            this.text = text;
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Cursor = Cursors.Default;
+            AccessibleName = text;
+            Size = new Size(D(size), D(size));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Icons.Rounded(r, 14 * Sc))
+            using (SolidBrush br = new SolidBrush(Color.White))
+            using (Pen pen = new Pen(Theme.P.Border, Math.Max(1f, Sc)))
+            {
+                g.FillPath(br, path);
+                g.DrawPath(pen, path);
+            }
+            g.SmoothingMode = SmoothingMode.None;
+            g.PixelOffsetMode = PixelOffsetMode.None;
+            Qr.Draw(g, ClientRectangle, text);
+        }
+    }
+
+    internal sealed class NovaBox : Painted
+    {
+        public NovaBox(float sc, int size) : base(sc)
+        {
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Cursor = Cursors.Default;
+            Size = new Size(D(size), D(size));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Icons.NovaBadge(g, new RectangleF(0, 0, Width - 1, Height - 1));
+        }
+    }
+
+    internal sealed class NovaLink : Painted
+    {
+        private readonly string title, sub;
+
+        public NovaLink(float sc, string title, string sub) : base(sc)
+        {
+            this.title = title;
+            this.sub = sub;
+            AccessibleName = "novafox.fr";
+            int tw = Math.Max(TextRenderer.MeasureText(title, Fonts.Strong(14.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width,
+                TextRenderer.MeasureText(sub, Fonts.Body(12.5f * sc), Size.Empty, TextFormatFlags.NoPadding).Width);
+            Size = new Size(D(14) + D(36) + D(12) + tw + D(22), D(62));
+            Click += delegate { Program.OpenPath("https://novafox.fr"); };
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { OnClick(EventArgs.Empty); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = Prepare(e);
+            Palette p = Theme.P;
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Icons.Rounded(r, 14 * Sc))
+            using (SolidBrush br = new SolidBrush(Hover ? p.Surface2 : p.Surface))
+            using (Pen pen = new Pen(Hover ? p.Orange : p.Border, Math.Max(1f, Sc)))
+            {
+                g.FillPath(br, path);
+                g.DrawPath(pen, path);
+            }
+            RectangleF ib = new RectangleF(D(14), (Height - D(36)) / 2f, D(36), D(36));
+            Icons.Nova(g, ib);
+            int tx = (int)ib.Right + D(12);
+            TextRenderer.DrawText(g, title, Fonts.Strong(14.5f * Sc), new Rectangle(tx, D(11), Width - tx - D(10), D(22)), p.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, sub, Fonts.Body(12.5f * Sc), new Rectangle(tx, D(32), Width - tx - D(10), D(20)), p.Muted,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if (ShowRing) Ring(g, RectangleF.Inflate(r, -1, -1), 14 * Sc);
+        }
+
     }
 }

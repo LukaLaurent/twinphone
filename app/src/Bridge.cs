@@ -21,6 +21,8 @@ namespace Twinphone
         private TcpListener listener;
         private UdpClient udp;
         private volatile bool running;
+        private int wrongCodes;
+        public const int DiscoveryPort = 27191;
         public string PairCode { get; private set; }
         public string ListenError { get; private set; }
         public event Action Changed;
@@ -56,6 +58,22 @@ namespace Twinphone
             }
         }
 
+        public static bool PortFree(int port)
+        {
+            foreach (IPEndPoint e in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()) if (e.Port == port) return false;
+            return true;
+        }
+
+        public void Restart()
+        {
+            End();
+            ListenError = null;
+            listener = null;
+            udp = null;
+            Begin();
+            Raise();
+        }
+
         public void Begin()
         {
             running = true;
@@ -64,7 +82,8 @@ namespace Twinphone
                 listener = new TcpListener(IPAddress.Any, cfg.Port);
                 listener.Start();
                 NoInherit.Apply(listener.Server);
-                Thread t = new Thread(AcceptLoop);
+                TcpListener l = listener;
+                Thread t = new Thread(delegate() { AcceptLoop(l); });
                 t.IsBackground = true;
                 t.Start();
                 Log.Info("Listening for phones on port " + cfg.Port);
@@ -78,9 +97,10 @@ namespace Twinphone
             {
                 udp = new UdpClient();
                 udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                udp.Client.Bind(new IPEndPoint(IPAddress.Any, cfg.Port + 1));
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, cfg.Temporary ? cfg.Port + 1 : DiscoveryPort));
                 NoInherit.Apply(udp.Client);
-                Thread t = new Thread(DiscoveryLoop);
+                UdpClient u = udp;
+                Thread t = new Thread(delegate() { DiscoveryLoop(u); });
                 t.IsBackground = true;
                 t.Start();
             }
@@ -125,7 +145,7 @@ namespace Twinphone
             return list;
         }
 
-        private void DiscoveryLoop()
+        private void DiscoveryLoop(UdpClient udp)
         {
             while (running)
             {
@@ -141,7 +161,7 @@ namespace Twinphone
                 }
                 catch (Exception ex)
                 {
-                    if (!running) return;
+                    if (!running || udp != this.udp) return;
                     Log.Warn("Discovery: " + ex.Message);
                     Thread.Sleep(500);
                 }
@@ -170,7 +190,14 @@ namespace Twinphone
             }
         }
 
-        private void AcceptLoop()
+        public static bool Nearby(IPAddress a)
+        {
+            byte[] b = a.GetAddressBytes();
+            if (b.Length != 4) return false;
+            return b[0] == 10 || b[0] == 127 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && (b[1] & 0xC0) == 64);
+        }
+
+        private void AcceptLoop(TcpListener listener)
         {
             while (running)
             {
@@ -178,13 +205,19 @@ namespace Twinphone
                 {
                     TcpClient c = listener.AcceptTcpClient();
                     NoInherit.Apply(c.Client);
+                    if (Program.Packaged && !Nearby(((IPEndPoint)c.Client.RemoteEndPoint).Address))
+                    {
+                        Log.Warn("Refused an address outside the local network");
+                        c.Close();
+                        continue;
+                    }
                     Thread t = new Thread(delegate() { Handle(c); });
                     t.IsBackground = true;
                     t.Start();
                 }
                 catch (Exception ex)
                 {
-                    if (!running) return;
+                    if (!running || listener != this.listener) return;
                     Log.Warn("Accept: " + ex.Message);
                     Thread.Sleep(200);
                 }
@@ -244,9 +277,8 @@ namespace Twinphone
             List<object> l = new List<object>();
             foreach (VirtualPhone p in dm.Snapshot())
             {
-                if (p.Task != null && p.Avd == null) continue;
+                if (p.Pending) continue;
                 string state = p.State == DevState.On ? "on" : p.State == DevState.Starting ? "starting" : p.State == DevState.Stopping ? "stopping" : "off";
-                if (p.Task != null) state = "busy";
                 l.Add(new JObj().Put("id", p.Id).Put("name", p.Name).Put("detail", p.Detail()).Put("state", state).Put("external", p.External).Put("inUse", p.InUse));
             }
             return new JObj().Put("t", "devices").Put("list", l).Put("last", cfg.LastDevice);
@@ -259,14 +291,21 @@ namespace Twinphone
             if (t == "pair")
             {
                 string code = (hello.Str("code") ?? "").Replace(" ", "");
-                if (code.Length == 0 || code != PairCode)
+                if (!cfg.AllowPairing || code.Length == 0 || code != PairCode)
                 {
-                    Log.Warn("Wrong pairing code from " + remote);
+                    Log.Warn((cfg.AllowPairing ? "Wrong pairing code from " : "Pairing is off, refused ") + remote);
+                    if (cfg.AllowPairing && Interlocked.Increment(ref wrongCodes) >= 10)
+                    {
+                        wrongCodes = 0;
+                        NewCode();
+                        Log.Warn("Too many wrong codes, new pairing code");
+                    }
                     Thread.Sleep(1200);
-                    Send(s, new JObj().Put("t", "denied").Put("reason", "code"));
+                    Send(s, new JObj().Put("t", "denied").Put("reason", cfg.AllowPairing ? "code" : "closed"));
                     c.Close();
                     return;
                 }
+                wrongCodes = 0;
                 string token = Phones.Add(hello.Str("name"));
                 phone = Phones.Check(token);
                 Log.Info("Paired with " + phone.Name + " at " + remote);

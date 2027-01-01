@@ -20,8 +20,16 @@ namespace Twinphone
         public int Port = 27190;
         public bool Temporary;
         public bool Welcomed;
+        public bool SetupDone;
+        public bool SetupKnown;
+        public bool AllowPairing = true;
+        public bool SoftwareGraphics;
+        public string StorageFolder = "";
 
-        private static string FilePath { get { return Path.Combine(Program.DataDir, "settings.ini"); } }
+        private static string FilePath { get { return Path.Combine(Program.DataDir, "settings.json"); } }
+        private static string OldPath { get { return Path.Combine(Program.DataDir, "settings.ini"); } }
+
+        public static bool ValidPort(int p) { return p > 1024 && p < 65000 && p != 27191 && p != Adb.ServerPort && !(p >= Adb.NetBase && p < Adb.NetBase + 16) && !(p >= 5554 && p <= 5585); }
 
         public static Settings Load()
         {
@@ -31,7 +39,28 @@ namespace Twinphone
             {
                 if (File.Exists(FilePath))
                 {
-                    foreach (string line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                    JObj o = Json.Parse(File.ReadAllText(FilePath, Encoding.UTF8));
+                    s.Language = o.Str("language") == "fr" ? "fr" : "en";
+                    string theme = o.Str("theme");
+                    s.Theme = theme == "light" || theme == "dark" ? theme : "system";
+                    s.Welcomed = o.Bool("welcomed", false);
+                    s.SetupKnown = o.ContainsKey("setupDone");
+                    s.SetupDone = o.Bool("setupDone", false);
+                    s.StartWithWindows = o.Bool("startWithWindows", false);
+                    s.StopOnQuit = o.Bool("stopOnQuit", true);
+                    s.ShowWindow = o.Bool("showWindow", false);
+                    s.FindOthers = o.Bool("findOthers", true);
+                    s.StartLast = o.Bool("startLast", false);
+                    s.LastDevice = o.Str("lastDevice") ?? "";
+                    s.AllowPairing = o.Bool("allowPairing", true);
+                    s.SoftwareGraphics = o.Bool("softwareGraphics", false);
+                    s.StorageFolder = o.Str("storageFolder") ?? "";
+                    int port = o.Int("port", s.Port);
+                    if (ValidPort(port)) s.Port = port;
+                }
+                else if (File.Exists(OldPath))
+                {
+                    foreach (string line in File.ReadAllLines(OldPath, Encoding.UTF8))
                     {
                         int i = line.IndexOf('=');
                         if (i <= 0) continue;
@@ -48,12 +77,13 @@ namespace Twinphone
                             case "findothers": s.FindOthers = Bool(v, s.FindOthers); break;
                             case "startlast": s.StartLast = Bool(v, s.StartLast); break;
                             case "lastdevice": s.LastDevice = v; break;
-                            case "port": int p; if (int.TryParse(v, out p) && p > 1024 && p < 65000) s.Port = p; break;
+                            case "port": int p; if (int.TryParse(v, out p) && ValidPort(p)) s.Port = p; break;
                         }
                     }
                 }
             }
             catch (Exception ex) { Log.Error("Could not read settings: " + ex.Message); }
+            Sdk.Storage = s.StorageFolder;
             return s;
         }
 
@@ -63,23 +93,18 @@ namespace Twinphone
             try
             {
                 Directory.CreateDirectory(Program.DataDir);
-                List<string> lines = new List<string>();
-                lines.Add("language=" + Language);
-                lines.Add("theme=" + Theme);
-                lines.Add("startup=" + B(StartWithWindows));
-                lines.Add("welcomed=" + B(Welcomed));
-                lines.Add("stoponquit=" + B(StopOnQuit));
-                lines.Add("showwindow=" + B(ShowWindow));
-                lines.Add("findothers=" + B(FindOthers));
-                lines.Add("startlast=" + B(StartLast));
-                lines.Add("lastdevice=" + LastDevice);
-                lines.Add("port=" + Port);
-                File.WriteAllLines(FilePath, lines.ToArray(), new UTF8Encoding(false));
+                JObj o = new JObj().Put("language", Language).Put("theme", Theme).Put("startWithWindows", StartWithWindows).Put("welcomed", Welcomed)
+                    .Put("stopOnQuit", StopOnQuit).Put("showWindow", ShowWindow).Put("findOthers", FindOthers).Put("startLast", StartLast)
+                    .Put("lastDevice", LastDevice).Put("port", Port).Put("allowPairing", AllowPairing).Put("softwareGraphics", SoftwareGraphics)
+                    .Put("storageFolder", StorageFolder);
+                if (SetupKnown) o.Put("setupDone", SetupDone);
+                string tmp = FilePath + ".tmp";
+                File.WriteAllText(tmp, Json.Write(o), new UTF8Encoding(false));
+                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null); else File.Move(tmp, FilePath);
+                if (File.Exists(OldPath)) File.Delete(OldPath);
             }
             catch (Exception ex) { Log.Error("Could not save settings: " + ex.Message); }
         }
-
-        private static string B(bool v) { return v ? "true" : "false"; }
 
         private static bool Bool(string v, bool fallback)
         {
@@ -216,6 +241,7 @@ namespace Twinphone
     internal static class Log
     {
         private static readonly object gate = new object();
+        private static string cleaned;
 
         public static void Info(string message) { Write("INFO", message); }
         public static void Warn(string message) { Write("WARN", message); }
@@ -228,12 +254,13 @@ namespace Twinphone
                 lock (gate)
                 {
                     Directory.CreateDirectory(Program.LogsDir);
-                    string path = Path.Combine(Program.LogsDir, "Twinphone.log");
-                    FileInfo fi = new FileInfo(path);
-                    if (fi.Exists && fi.Length > 2 * 1024 * 1024)
+                    string day = DateTime.Now.ToString("yyyy-MM-dd");
+                    string path = Path.Combine(Program.LogsDir, "Twinphone-" + day + ".log");
+                    if (cleaned != day)
                     {
-                        File.Copy(path, Path.Combine(Program.LogsDir, "Twinphone.old.log"), true);
-                        File.Delete(path);
+                        cleaned = day;
+                        foreach (string f in Directory.GetFiles(Program.LogsDir, "Twinphone*.log"))
+                            if (File.GetLastWriteTime(f) < DateTime.Now.AddDays(-14)) try { File.Delete(f); } catch { }
                     }
                     File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + level + " " + message + Environment.NewLine, Encoding.UTF8);
                 }

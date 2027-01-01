@@ -4,9 +4,11 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -180,7 +182,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 emit(ev("pcState").put("pc", id).put("state", "connecting"));
-                Link l = Link.connect(pc.optString("host"), pc.optInt("port", Link.DEFAULT_PORT));
+                Link l = Link.reach(pc, prefs);
                 l.send(new JSONObject().put("t", "hello").put("token", pc.optString("token")).put("name", phoneName()).put("v", 1));
                 JSONObject w = l.read();
                 if (!"welcome".equals(w.optString("t"))) {
@@ -237,7 +239,7 @@ public class MainActivity extends Activity {
                 JSONObject w = l.read();
                 l.close();
                 if (!"welcome".equals(w.optString("t"))) {
-                    emit(ev("pairError").put("reason", "code"));
+                    emit(ev("pairError").put("reason", "closed".equals(w.optString("reason")) ? "closed" : "code"));
                     return;
                 }
                 JSONObject pc = new JSONObject().put("id", w.optString("id")).put("name", w.optString("pc"))
@@ -359,11 +361,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openSite() {
+            ui.post(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://novafox.fr")));
+                } catch (Exception e) {
+                    App.log("Open site: " + e);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void copyLogs() {
             ui.post(() -> {
                 ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 cm.setPrimaryClip(ClipData.newPlainText("Twinphone logs", App.readLogs()));
-                Toast.makeText(MainActivity.this, prefs.settings().optString("lang").equals("fr") ? "Journaux copiés" : "Logs copied", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, prefs.settings().optString("lang").equals("fr") ? "Logs copiés" : "Logs copied", Toast.LENGTH_SHORT).show();
             });
         }
     }

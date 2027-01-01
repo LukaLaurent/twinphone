@@ -12,91 +12,205 @@ namespace Twinphone
 {
     internal static class DevTools
     {
+        public static bool NoPhones, Paired, Steps, StoreLook;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+
+        private static void Save(Form f, string path)
+        {
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-30000, -30000);
+            f.Show();
+            Application.DoEvents();
+            using (Bitmap b = new Bitmap(f.Width, f.Height))
+            {
+                if (f is TextDialog)
+                {
+                    Thread.Sleep(150);
+                    Application.DoEvents();
+                    using (Graphics g = Graphics.FromImage(b))
+                    {
+                        IntPtr dc = g.GetHdc();
+                        PrintWindow(f.Handle, dc, 2);
+                        g.ReleaseHdc(dc);
+                    }
+                }
+                else f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                b.Save(path, ImageFormat.Png);
+            }
+            f.Close();
+        }
+
+        private static void Shot(TrayApp app, int tab, string path)
+        {
+            using (MainForm f = new MainForm(app, tab)) Save(f, path);
+        }
+
+        private static void SetJob(TrayApp app, SetupJob job)
+        {
+            if (app.Job != null) app.Dm.RemovePending(app.Job.Row);
+            app.Job = job;
+            if (job == null) return;
+            VirtualPhone v = new VirtualPhone();
+            v.Id = "new:sample";
+            v.Name = job.Name;
+            v.Api = job.Api;
+            v.PlayStore = true;
+            if (job.Error != null) v.Error = job.Error;
+            job.Row = v;
+            app.Dm.AddPending(v);
+        }
+
+        private static void Look(TrayApp app, bool steps, bool noPhones, bool paired)
+        {
+            Steps = steps;
+            NoPhones = noPhones;
+            Paired = paired;
+            SetJob(app, null);
+            app.VirtProblem = null;
+            app.FirewallReady = true;
+            app.Dm.Refresh();
+        }
+
         public static void Render(string dir)
         {
             Directory.CreateDirectory(dir);
             try { Application.EnableVisualStyles(); } catch { }
             TrayApp app = new TrayApp(false, true);
-            app.Dm.Refresh();
-            string[] themes = { "light", "dark" };
-            string[] langs = { "en", "fr" };
-            string[] tabs = { "home", "settings", "about", "create" };
-            foreach (string theme in themes)
-            {
-                Theme.Apply(theme);
-                foreach (string lang in langs)
+            string small = Environment.GetEnvironmentVariable("TWINPHONE_SCALE");
+            if (!string.IsNullOrEmpty(small)) MainForm.Forced = float.Parse(small, System.Globalization.CultureInfo.InvariantCulture);
+            Painted.AllHover = Environment.GetEnvironmentVariable("TWINPHONE_HOVER") == "1";
+            string shots = Environment.GetEnvironmentVariable("TWINPHONE_SHOTS");
+            foreach (string theme in new[] { "light", "dark" })
+                foreach (string lang in new[] { "en", "fr" })
                 {
+                    Theme.Apply(theme);
                     L.Lang = lang;
-                    for (int t = 0; t < tabs.Length; t++) Shot(app, t, Path.Combine(dir, theme + "-" + lang + "-" + tabs[t] + ".png"));
-                }
-            }
-            foreach (string theme in themes)
-                foreach (string lang in langs)
+                    app.Cfg.Theme = theme;
+                    app.Cfg.Language = lang;
+                    string at = Path.Combine(dir, theme + "-" + lang + "-");
+                    Look(app, true, true, false);
+                    Shot(app, 0, at + "steps1.png");
+                    app.FirewallReady = false;
+                    SetJob(app, SetupJob.Sample(JobPhase.Download));
+                    Shot(app, 0, at + "steps2.png");
+                    SetJob(app, SetupJob.Sample(JobPhase.Failed));
+                    Shot(app, 0, at + "steps3.png");
+                    SetJob(app, null);
+                    app.FirewallReady = true;
+                    app.VirtProblem = "off";
+                    Shot(app, 0, at + "steps4.png");
+                    app.VirtProblem = "arm";
+                    Shot(app, 0, at + "steps5.png");
+                    Look(app, true, false, false);
+                    Shot(app, 0, at + "steps6.png");
+                    Look(app, true, false, true);
+                    Shot(app, 0, at + "steps7.png");
+                    Look(app, false, false, true);
+                    Shot(app, 0, at + "home.png");
+                    Shot(app, 3, at + "create.png");
+                    Shot(app, 4, at + "phone.png");
+                    Shot(app, 2, at + "about.png");
+                    for (int g = 0; g < 3; g++)
                     {
-                        Theme.Apply(theme);
-                        L.Lang = lang;
-                        Settings c = new Settings();
-                        c.Theme = theme;
-                        c.Language = lang;
-                        using (WelcomeForm f = new WelcomeForm(c, null))
-                        {
-                            f.Location = new Point(-30000, -30000);
-                            f.Show();
-                            Application.DoEvents();
-                            using (Bitmap b = new Bitmap(f.Width, f.Height))
-                            {
-                                f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
-                                b.Save(Path.Combine(dir, theme + "-" + lang + "-welcome.png"), ImageFormat.Png);
-                            }
-                        }
-                        foreach (string key in new[] { "uninstallAsk", "wDrive" })
-                            using (Form f = Dialogs.Build(null, L.T(key == "wDrive" ? "installTitle" : "uninstallTitle"), L.F(key, "D:\\"), key == "wDrive" ? "OK" : L.T("uninstall"), key == "wDrive" ? null : L.T("cancel"), key != "wDrive"))
-                            {
-                                f.StartPosition = FormStartPosition.Manual;
-                                f.Location = new Point(-30000, -30000);
-                                f.Show();
-                                Application.DoEvents();
-                                using (Bitmap b = new Bitmap(f.Width, f.Height))
-                                {
-                                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
-                                    b.Save(Path.Combine(dir, theme + "-" + lang + "-" + key + ".png"), ImageFormat.Png);
-                                }
-                            }
+                        MainForm.Group = g;
+                        Shot(app, 1, at + "settings" + g + ".png");
                     }
-            int[] sizes = { 16, 20, 24, 32, 48, 64, 128 };
-            Mark[] marks = { Mark.Off, Mark.Ready, Mark.Live };
-            using (Bitmap sheet = new Bitmap(360, 3 * 140))
-            using (Graphics g = Graphics.FromImage(sheet))
-            {
-                g.Clear(Color.FromArgb(200, 200, 200));
-                for (int m = 0; m < marks.Length; m++)
-                {
-                    int x = 4;
-                    foreach (int s in sizes)
-                    {
-                        using (Bitmap b = Icons.App(s, marks[m])) g.DrawImage(b, x, m * 140 + 4, s, s);
-                        x += s + 4;
-                    }
+                    StoreLook = true;
+                    MainForm.Group = 2;
+                    Shot(app, 1, at + "settings2store.png");
+                    MainForm.Group = 0;
+                    Shot(app, 1, at + "settings0store.png");
+                    StoreLook = false;
+                    if (shots != null) continue;
+                    app.FirewallReady = false;
+                    SetJob(app, SetupJob.Sample(JobPhase.Download));
+                    Shot(app, 0, at + "home2.png");
+                    SetJob(app, SetupJob.Sample(JobPhase.Failed));
+                    Shot(app, 0, at + "home3.png");
+                    Look(app, false, true, true);
+                    app.Cfg.AllowPairing = false;
+                    Shot(app, 0, at + "home4.png");
+                    app.Cfg.AllowPairing = true;
+                    using (MainForm f = new MainForm(app, 3)) Save(f, at + "create2.png");
+                    using (WelcomeForm f = new WelcomeForm(app.Cfg, null)) Save(f, at + "welcome.png");
+                    using (Form f = MainForm.FirewallHelp(app.Cfg.Port)) Save(f, at + "dialog-firewall.png");
+                    using (Form f = new TextDialog(L.T("virtTitle"), L.T("virtOff"), L.T("virtSteps"), 170, L.T("virtOpen"), delegate { })) Save(f, at + "dialog-virt.png");
+                    using (Form f = new TextDialog(L.T("licenseTitle"), L.T("licenseHint"), new string('x', 30) + "\n" + L.T("virtSteps"), 340, null, null)) Save(f, at + "dialog-license.png");
+                    using (Form f = Dialogs.Build(null, L.T("deleteTitle"), L.F("confirmDelete", "Twinphone 1"), L.T("delete"), L.T("cancel"), true)) Save(f, at + "dialog-delete.png");
+                    using (Form f = Dialogs.Build(null, L.T("uninstallTitle"), L.T("uninstallAsk"), L.T("uninstall"), L.T("cancel"), true)) Save(f, at + "dialog-uninstall.png");
+                    using (Form f = Dialogs.Build(null, L.T("port"), L.T("portInvalid"), "OK", null, false)) Save(f, at + "dialog-port.png");
+                    using (Form f = Dialogs.Build(null, L.T("updateTitle"), L.T("updateText"), L.T("updateNow"), L.T("later"), false)) Save(f, at + "dialog-update.png");
                 }
-                sheet.Save(Path.Combine(dir, "icons.png"), ImageFormat.Png);
-            }
             foreach (int s in new[] { 48, 72, 96, 144, 192, 512 })
                 using (Bitmap b = Icons.App(s, Mark.Ready)) b.Save(Path.Combine(dir, "app-" + s + ".png"), ImageFormat.Png);
+            using (Bitmap b = new Bitmap(600, 600))
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.White);
+                Qr.Draw(g, new Rectangle(40, 40, 520, 520), Program.PhonePage);
+                b.Save(Path.Combine(dir, "qr.png"), ImageFormat.Png);
+            }
         }
 
-        private static void Shot(TrayApp app, int tab, string path)
+        public static void StoreShots(string dir)
         {
-            using (MainForm f = new MainForm(app, tab))
+            Directory.CreateDirectory(dir);
+            try { Application.EnableVisualStyles(); } catch { }
+            Program.Demo = true;
+            StoreLook = true;
+            TrayApp app = new TrayApp(false, true);
+            MainForm.Forced = 1.2f;
+            string tmp = Path.Combine(dir, "window.png");
+            string[][] text =
             {
-                f.Location = new Point(-30000, -30000);
-                f.Show();
-                Application.DoEvents();
-                using (Bitmap b = new Bitmap(f.Width, f.Height))
+                new[] { "A second phone\nin three steps", "Twinphone downloads Android and guides you to the end.", "Un second téléphone\nen trois étapes", "Twinphone télécharge Android et te guide jusqu'au bout." },
+                new[] { "Scan a code,\nget the phone app", "No account and no cable. Just the same Wi-Fi.", "Scanne un code,\ninstalle l'appli", "Sans compte ni câble. Juste le même Wi-Fi." },
+                new[] { "Your phones,\nready when you are", "Start them here, or straight from your real phone.", "Tes téléphones,\nprêts quand tu veux", "Démarre-les ici, ou depuis ton vrai téléphone." },
+                new[] { "Made to fit\nyour PC", "Android version, power and storage, in one screen.", "À la mesure\nde ton PC", "Version d'Android, puissance et stockage, sur un écran." }
+            };
+            for (int l = 0; l < 2; l++)
+            {
+                L.Lang = l == 0 ? "en" : "fr";
+                app.Cfg.Language = L.Lang;
+                for (int i = 0; i < text.Length; i++)
                 {
-                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
-                    b.Save(path, ImageFormat.Png);
+                    Theme.Apply(i % 2 == 0 ? "light" : "dark");
+                    Look(app, i == 0, i == 0, i > 1);
+                    if (i == 0) SetJob(app, SetupJob.Sample(JobPhase.Download));
+                    Shot(app, i == 1 ? 4 : i == 3 ? 3 : 0, tmp);
+                    using (Bitmap sheet = new Bitmap(1600, 900))
+                    using (Graphics g = Graphics.FromImage(sheet))
+                    using (Image win = Image.FromFile(tmp))
+                    {
+                        Palette p = Theme.P;
+                        Icons.Smooth(g);
+                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                        g.Clear(p.Dark ? Theme.Charcoal : Color.FromArgb(229, 231, 235));
+                        using (Bitmap icon = Icons.App(84, Mark.Ready)) g.DrawImage(icon, 110, 210, 84, 84);
+                        using (SolidBrush a = new SolidBrush(p.Text)) g.DrawString(text[i][l * 2], Fonts.Head(58f), a, new RectangleF(100, 330, 700, 180));
+                        using (SolidBrush a = new SolidBrush(p.Muted)) g.DrawString(text[i][l * 2 + 1], Fonts.Body(25f), a, new RectangleF(104, 530, 600, 120));
+                        Rectangle r = new Rectangle(800, (900 - win.Height) / 2, win.Width, win.Height);
+                        for (int k = 24; k > 0; k -= 2)
+                            using (System.Drawing.Drawing2D.GraphicsPath path = Icons.Rounded(new RectangleF(r.X - k, r.Y - k + 8, r.Width + 2 * k, r.Height + 2 * k), 14 + k))
+                            using (SolidBrush a = new SolidBrush(Color.FromArgb(5, 0, 0, 0))) g.FillPath(a, path);
+                        using (System.Drawing.Drawing2D.GraphicsPath path = Icons.Rounded(r, 14))
+                        using (TextureBrush a = new TextureBrush(win))
+                        {
+                            a.TranslateTransform(r.X, r.Y);
+                            g.FillPath(a, path);
+                        }
+                        sheet.Save(Path.Combine(dir, "screenshot-" + (l == 0 ? "" : "fr-") + (i + 1) + ".png"), ImageFormat.Png);
+                    }
                 }
-                f.Close();
+            }
+            File.Delete(tmp);
+            using (Bitmap b = new Bitmap(300, 300))
+            using (Graphics g = Graphics.FromImage(b))
+            using (Bitmap icon = Icons.App(300, Mark.Ready))
+            {
+                g.DrawImage(icon, 0, 0, 300, 300);
+                b.Save(Path.Combine(dir, "store-logo-300.png"), ImageFormat.Png);
             }
         }
 
@@ -180,7 +294,7 @@ namespace Twinphone
             check("app files", File.Exists(script) && File.Exists(Path.Combine(target, @"app\server\twin-server.jar")) && File.Exists(Path.Combine(target, @"assets\icon.ico")) && File.Exists(Path.Combine(target, "Twinphone.cmd")));
             check("phones moved", File.Exists(Path.Combine(data, @"avd\Test_1.avd\userdata.img")) && File.Exists(Path.Combine(data, @"sdk\tool.txt")) && !Directory.Exists(oldAvd));
             check("phone path updated", File.ReadAllText(Path.Combine(data, @"avd\Test_1.ini")).Contains("path=" + Path.Combine(data, @"avd\Test_1.avd") + "\n"));
-            check("settings copied", File.Exists(Path.Combine(data, "settings.ini")));
+            check("settings copied", File.Exists(Path.Combine(data, "settings.json")));
             check("registered", Install.InstalledFolder == target);
             check("shortcuts", File.Exists(Install.DesktopPath) && File.Exists(Install.StartMenuPath));
             check("folder with phones refused", MakePhones() && Install.Problem(target) != null);
@@ -188,6 +302,159 @@ namespace Twinphone
             check("unregistered", Install.InstalledFolder == null && !File.Exists(Install.DesktopPath) && !File.Exists(Install.StartMenuPath));
             Console.WriteLine(bad == 0 ? "All good" : bad + " failed");
             return bad;
+        }
+
+        private static SetupJob TestJob()
+        {
+            SetupJob j = new SetupJob();
+            j.Name = "Test";
+            j.Api = 36;
+            j.PlayStore = true;
+            return j;
+        }
+
+        private static Exception TryInstall(SetupJob job)
+        {
+            try
+            {
+                string text;
+                Sdk.Install(Sdk.Resolve(Sdk.Missing(36, true), out text), job);
+                return null;
+            }
+            catch (Exception ex) { job.Fail(ex); return ex; }
+        }
+
+        private static void Mode(string mode)
+        {
+            using (System.Net.WebClient wc = new System.Net.WebClient()) wc.DownloadString(Environment.GetEnvironmentVariable("TWINPHONE_REPO") + "mode/" + mode);
+        }
+
+        private static int SetupTest()
+        {
+            if (!Program.Test || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TWINPHONE_REPO"))) { Console.WriteLine("Set TWINPHONE_HOME and TWINPHONE_REPO first"); return 2; }
+            int bad = 0;
+            Action<string, bool> check = delegate(string what, bool ok) { Console.WriteLine((ok ? "ok   " : "FAIL ") + what); if (!ok) bad++; };
+            Directory.CreateDirectory(Program.DataDir);
+            File.WriteAllText(Path.Combine(Program.DataDir, "settings.ini"), "language=fr\ntheme=dark\nport=27444\nstoponquit=0\nwelcomed=1\n");
+            Settings cfg = Settings.Load();
+            check("old settings read", cfg.Language == "fr" && cfg.Theme == "dark" && cfg.Port == 27444 && !cfg.StopOnQuit && cfg.Welcomed);
+            cfg.SoftwareGraphics = true;
+            cfg.Save();
+            check("old file replaced", !File.Exists(Path.Combine(Program.DataDir, "settings.ini")) && File.Exists(Path.Combine(Program.DataDir, "settings.json")));
+            cfg = Settings.Load();
+            check("settings kept", cfg.Language == "fr" && cfg.Port == 27444 && !cfg.StopOnQuit && cfg.SoftwareGraphics && cfg.AllowPairing);
+            check("only nearby addresses", Bridge.Nearby(System.Net.IPAddress.Parse("192.168.1.9")) && Bridge.Nearby(System.Net.IPAddress.Parse("100.91.2.3")) && !Bridge.Nearby(System.Net.IPAddress.Parse("8.8.8.8")) && !Bridge.Nearby(System.Net.IPAddress.Parse("172.32.0.1")));
+            check("port limits", !Settings.ValidPort(80) && !Settings.ValidPort(27191) && !Settings.ValidPort(5556) && !Settings.ValidPort(27305) && !Settings.ValidPort(65500) && Settings.ValidPort(27190));
+            string dl = Path.Combine(Sdk.Root, ".dl");
+            L.Lang = "en";
+
+            Mode("cut");
+            SetupJob job = TestJob();
+            check("cut connection is a network error", TryInstall(job) != null && job.Error == L.T("errNetwork"));
+            check("partial file kept", Directory.Exists(dl) && Directory.GetFiles(dl, "*.part").Length == 1);
+            Mode("bad");
+            job = TestJob();
+            TryInstall(job);
+            check("damaged file found: " + job.Error, job.Error == L.T("errDamaged"));
+            Mode("down");
+            job = TestJob();
+            TryInstall(job);
+            check("server error: " + job.Error, job.Error == L.T("errNetwork"));
+            Mode("slow");
+            job = TestJob();
+            SetupJob c = job;
+            ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(1200); c.Cancel(); });
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            TryInstall(job);
+            check("cancel in " + sw.ElapsedMilliseconds + " ms", job.Cancelled && sw.ElapsedMilliseconds < 3000);
+            Mode("cut");
+            TryInstall(TestJob());
+            Mode("ok");
+            job = TestJob();
+            Exception ex = TryInstall(job);
+            check("resumed and installed" + (ex == null ? "" : ": " + ex), ex == null);
+            check("files in place", Sdk.ToolsReady && Sdk.ImageReady(36, true));
+            check("downloads cleaned", !Directory.Exists(dl) && Directory.GetDirectories(Sdk.Root, ".tmp-*").Length == 0);
+            check("nothing missing", Sdk.Missing(36, true).Count == 0);
+
+            DeviceManager.Create("Mon téléphone", 36, true, 3072, 4, 16);
+            string avd = null;
+            foreach (string d in Directory.GetDirectories(Sdk.AvdHome, "*.avd")) avd = Path.GetFileName(d);
+            string other = Environment.GetEnvironmentVariable("TWINPHONE_MOVE") ?? Path.Combine(Program.Root, "moved");
+            bool same = string.Equals(Path.GetPathRoot(other), Path.GetPathRoot(Program.Root), StringComparison.OrdinalIgnoreCase);
+            string from = Sdk.Home;
+            bool stopped = false;
+            if (!same)
+            {
+                try { Storage.Move(from, other, false, delegate { }, delegate { return true; }, delegate { }); } catch { stopped = true; }
+                check("stopped copy leaves phones", stopped && Directory.Exists(Path.Combine(Sdk.AvdHome, avd)) && !Directory.Exists(Path.Combine(other, "avd")));
+            }
+            Storage.Move(from, other, same, delegate { }, delegate { return false; }, delegate { cfg.StorageFolder = other; Sdk.Storage = other; cfg.Save(); Install.FixPaths(Sdk.AvdHome); });
+            check("phones moved " + (same ? "on the same drive" : "to another drive"), Directory.Exists(Path.Combine(other, "avd", avd)) && Sdk.ToolsReady && !Directory.Exists(Path.Combine(from, "avd")) && !Directory.Exists(Path.Combine(from, "sdk")));
+            check("phone path updated", File.ReadAllText(Path.Combine(Sdk.AvdHome, Path.GetFileNameWithoutExtension(avd) + ".ini")).Contains(Path.Combine(other, "avd", avd)));
+            check("folder remembered", Settings.Load().StorageFolder == other);
+
+            Settings net = new Settings();
+            net.Port = 27290;
+            net.Temporary = true;
+            DeviceManager dm = new DeviceManager(net);
+            Bridge br = new Bridge(net, dm);
+            br.Begin();
+            Thread.Sleep(300);
+            check("listens on the first port", CanConnect(27290));
+            net.Port = 27390;
+            br.Restart();
+            Thread.Sleep(500);
+            check("moves to the new port", CanConnect(27390) && !CanConnect(27290));
+            net.AllowPairing = false;
+            using (TcpClient t = new TcpClient("127.0.0.1", 27390))
+            {
+                NetworkStream s = t.GetStream();
+                s.ReadTimeout = 5000;
+                Send(s, new JObj().Put("t", "pair").Put("code", br.PairCode).Put("name", "Blocked"));
+                string answer = Bridge.ReadLine(s, 65536);
+                check("pairing off refuses: " + answer, answer != null && !answer.Contains("token"));
+            }
+            br.End();
+            Console.WriteLine(bad == 0 ? "All good" : bad + " failed");
+            return bad;
+        }
+
+        private static int CreateTest()
+        {
+            if (!Program.Test || (!Sdk.LicenseAccepted && Sdk.Missing(36, true).Count > 0)) { Console.WriteLine("Set TWINPHONE_HOME with an accepted license first"); return 2; }
+            TrayApp app = new TrayApp(false, true);
+            SetupJob job = TestJob();
+            job.Name = "Lab phone";
+            job.RamMb = 2048;
+            job.Cores = 4;
+            job.StorageGb = 8;
+            app.CreatePhone(job);
+            string last = "";
+            DateTime start = DateTime.Now, shown = DateTime.MinValue;
+            while (app.Job != null && job.Phase != JobPhase.Failed)
+            {
+                if (job.Title != last || (DateTime.Now - shown).TotalSeconds > 20) { last = job.Title; shown = DateTime.Now; Say(job.Title + ", " + job.Detail + ", " + Format.Percent(job.Progress)); }
+                Thread.Sleep(200);
+            }
+            if (job.Phase == JobPhase.Failed) { Say("FAILED: " + job.Error); return 1; }
+            Say("Created after " + (int)(DateTime.Now - start).TotalSeconds + " s");
+            while ((DateTime.Now - start).TotalMinutes < 30)
+            {
+                foreach (VirtualPhone v in app.Dm.Snapshot())
+                {
+                    if (v.External) continue;
+                    if (v.State == DevState.On) { Say("Running after " + (int)(DateTime.Now - start).TotalSeconds + " s, " + v.Serial); return 0; }
+                    if (v.Error != null) { Say("FAILED: " + v.Error); return 1; }
+                }
+                Thread.Sleep(1000);
+            }
+            return 1;
+        }
+
+        private static bool CanConnect(int port)
+        {
+            try { using (new TcpClient("127.0.0.1", port)) return true; } catch { return false; }
         }
 
         private static bool MakePhones()
@@ -199,6 +466,8 @@ namespace Twinphone
         public static int SelfTest(string name)
         {
             if (name == "install") return InstallTest();
+            if (name == "setup") return SetupTest();
+            if (name == "create") return CreateTest();
             Settings cfg = Settings.Load();
             cfg.Port = 27290;
             cfg.Temporary = true;
